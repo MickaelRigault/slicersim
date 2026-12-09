@@ -23,10 +23,10 @@ jobs:
         include:
           - python-version: "3.14"
             os: ubuntu-latest
-            toxenv: "314-cov"
+            toxenv: "py314-cov"
           - python-version: "3.11"
             os: macos-latest
-            toxenv: "311-cov"
+            toxenv: "py311-cov"
 
     steps:
       - uses: actions/checkout@v5
