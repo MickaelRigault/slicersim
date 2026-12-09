@@ -736,48 +736,116 @@ class Simulation:
         pixel_var *= self.extraction["nramps"] # incl. multi ramp approach.
         return pixel_var
 
-    def get_nea(self, nea_spatial=None, nea_pixels=None): # pragma: no cover
-        """Get the Noise Equivalent Area (NEA).
+    def get_nea(self, profile="default", incl_instrument=True,
+                nea_spatial=None, nea_pixels=None): # pragma: no cover
+        """Get the noise equivalent area (NEA) of the point source, in pixels.
 
-        The NEA is the product of the spatial NEA and the pixel NEA.
+        This is the effective number of detector pixels contributing noise
+        to the optimally extracted point source, per wavelength bin: the
+        product of the spatial NEA (in spaxels, see
+        `~slicersim.spectrograph.Spectrograph.get_nea_spatial`) and of the
+        number of pixels per spaxel (1 for a slicer, the cross-dispersion
+        NEA over the extraction width for an MLA).
 
         Parameters
         ----------
+        profile : str, optional
+            Spatial PSF profile (see
+            `~slicersim.spectrograph.Spectrograph.get_spatial_psf`).
+            Default is ``"default"``.
+        incl_instrument : bool, optional
+            If True, include the instrumental PSF. Default is True.
         nea_spatial : float or array_like, optional
-            The spatial NEA [spaxel^2]. If None, it is computed.
-            Default is None.
+            Spatial NEA, in spaxels. If None, it is computed at the point
+            source position. Default is None.
         nea_pixels : float or array_like, optional
-            The pixel NEA [pixel]. If None, it is computed.
-            Default is None.
+            Number of pixels per spaxel and wavelength bin. If None, it is
+            computed. Default is None.
 
         Returns
         -------
-        float or numpy.ndarray
-            The total NEA [pixel].
+        numpy.ndarray
+            Total NEA in pixels, of shape ``(nlbda,)``.
 
         """
-        return self.spectrograph.get_nea(position = self.scene.pointsource.position,
-                                          nea_spatial=nea_spatial, nea_pixels=nea_pixels)
+        if nea_pixels is None:
+            nea_pixels = self.spectrograph.get_nea_pixels(incl_instrument=incl_instrument,
+                                                          **self._get_nea_pixels_kwargs())
 
-    def get_nea_variance(self, spectrum=None, nea_spatial=None, nea_pixels=None): # pragma: no cover
-        """Get the variance estimated from the Noise Equivalent Area.
+        return self.spectrograph.get_nea(position=self.scene.pointsource.position,
+                                         profile=profile, incl_instrument=incl_instrument,
+                                         nea_spatial=nea_spatial, nea_pixels=nea_pixels)
+
+    def get_spaxel_variance(self, incl_background=True, incl_instrument=True): # pragma: no cover
+        """Get the variance of a single extracted spaxel with no source.
+
+        The variance includes the detector noise (dark, read-out, thermal)
+        and, optionally, the photon noise of the (spatially flat)
+        background dispersed onto the spaxel, per wavelength bin. It is
+        computed with the same detector chain as the cubes: 1 pixel per
+        voxel for a slicer, the optimal cross-dispersion extraction for an
+        MLA. It includes all ``nramps`` ramps.
+
+        Parameters
+        ----------
+        incl_background : bool, optional
+            If True, include the background photon noise. Default is True.
+        incl_instrument : bool, optional
+            If True, include the instrumental PSF in the cross-dispersion
+            profile (MLA only). Default is True.
+
+        Returns
+        -------
+        numpy.ndarray
+            Variance per spaxel [ADU^2], of shape ``(nlbda,)``.
+
+        """
+        switch_off = ["pointsource", "host"]
+        if not incl_background:
+            switch_off.append("background")
+
+        cube = self.get_projected_scene(in_photons=True, switch_off=switch_off)  # (nlbda, ny, nx) [ph/s]
+        flux = np.median(cube, axis=(1, 2))[:, None, None]  # (nlbda, 1, 1) [ph/s]
+
+        if self.spectrograph.type in ["mla", "spaxel", "spx"]:
+            _, var = self.spectrograph.estimate_spx_spectrum(flux, self.detector,
+                                                             width=self._get_xdisp_width(),
+                                                             incl_instrument=incl_instrument)
+        else:
+            _, var = self.detector.estimate_pixel_signal(flux, lbda=self.spectrograph.lbda,
+                                                         npix_per_voxel=1, incl_signal=False)
+
+        return var[:, 0, 0] * self.extraction["nramps"]
+
+    def get_nea_variance(self, spectrum=None, incl_background=True, incl_instrument=True,
+                         profile="default"): # pragma: no cover
+        """Get the point-source variance estimated from the noise equivalent area.
+
+        This is ``NEA_spatial(lbda) x V_spaxel(lbda)``, with ``NEA_spatial``
+        the spatial NEA (in spaxels) and ``V_spaxel`` the variance of one
+        extracted spaxel with no source (see `get_spaxel_variance`). It is
+        the optimal extraction variance when the noise is flat over the PSF
+        (detector and background limited regime).
 
         Parameters
         ----------
         spectrum : array_like or None, optional
             The input spectrum [erg/s/cm^2/A]. If given, its Poisson
-            variance is added (approximation). Default is None.
-        nea_spatial : float or array_like, optional
-            The spatial NEA [spaxel^2]. If None, it is computed.
+            variance is added (empirical approximation, see Warns).
             Default is None.
-        nea_pixels : float or array_like, optional
-            The pixel NEA [pixel]. If None, it is computed.
-            Default is None.
+        incl_background : bool, optional
+            If True, include the background photon noise. Default is True.
+        incl_instrument : bool, optional
+            If True, include the instrumental PSF. Default is True.
+        profile : str, optional
+            Spatial PSF profile (see
+            `~slicersim.spectrograph.Spectrograph.get_spatial_psf`).
+            Default is ``"default"``.
 
         Returns
         -------
-        float or numpy.ndarray
-            The estimated variance [ADU^2].
+        numpy.ndarray
+            The estimated variance [ADU^2], of shape ``(nlbda,)``.
 
         Warns
         -----
@@ -787,11 +855,12 @@ class Simulation:
             ``psf_sigma_spectral=0.03``).
 
         """
-        nea = self.get_nea(nea_spatial=nea_spatial, nea_pixels=nea_pixels)
-
-        # "background" variance of a single pixels
-        pixel_var = self.get_pixel_variance(0)
-        variance_pixels = nea * pixel_var
+        nea_spatial = self.spectrograph.get_nea_spatial(position=self.scene.pointsource.position,
+                                                        profile=profile,
+                                                        incl_instrument=incl_instrument)
+        spaxel_var = self.get_spaxel_variance(incl_background=incl_background,
+                                              incl_instrument=incl_instrument)
+        variance = nea_spatial * spaxel_var
 
         # adding spectrum. But very inclear if correct...
         if spectrum is not None:
@@ -802,12 +871,12 @@ class Simulation:
 
             spec_adu = self.convert_units(flux_in=spectrum, units_in="flambda", units_out="adu")
             # This is an approximation that seem to work, not clear why... (so the above warning)
-            poisson_adu_to_variance = np.sqrt(self.spectrograph.get_nea_spatial()  / self.spectrograph.get_nea_pixels() )
-            var_source = spec_adu * poisson_adu_to_variance
-        else:
-            var_source = 0
+            nea_pixels = self.spectrograph.get_nea_pixels(incl_instrument=incl_instrument,
+                                                          **self._get_nea_pixels_kwargs())
+            poisson_adu_to_variance = np.sqrt(nea_spatial / nea_pixels)
+            variance = variance + spec_adu * poisson_adu_to_variance
 
-        return variance_pixels + var_source
+        return variance
 
     def get_parameter(self, which=None, default=None, as_dict=True):
         """Get simulation parameter(s).
@@ -1414,6 +1483,26 @@ class Simulation:
 
         return sig_cube, var_cube
 
+    def _get_xdisp_width(self): # pragma: no cover
+        """Width of the MLA cross-dispersion extraction aperture, in pixels.
+
+        ``extraction["xdisp_width"]`` if given, otherwise
+        ``extraction["xdisp_width_insigma"]`` times the median
+        cross-dispersion sigma.
+        """
+        try:
+            return self.extraction["xdisp_width"]
+        except KeyError:
+            # See Spectrograph.rescale_parameters
+            xdisp_sigmas = self.spectrograph.get_xdisp_sigma_spectral()   # (nlbda,)
+            return round(self.extraction["xdisp_width_insigma"] * np.median(xdisp_sigmas))
+
+    def _get_nea_pixels_kwargs(self): # pragma: no cover
+        """Extraction options of `~slicersim.spectrograph.Spectrograph.get_nea_pixels`."""
+        if self.spectrograph.type in ["mla", "spaxel", "spx"]:
+            return {"width": self._get_xdisp_width()}
+        return {}
+
     def _get_mla_cube_(self, psf_profile="default", switch_off=[],
                            as_oversampled=False, oversampling=None,
                            apply_lsf=True, cached=False, incl_signal=True,
@@ -1459,13 +1548,7 @@ class Simulation:
                                         cached=cached,
                                         **kwargs)  # (nlbda, ny, nx)
 
-        xdisp_sigmas = self.spectrograph.get_xdisp_sigma_spectral()   # (nlbda,)
-
-        try:
-            width = self.extraction["xdisp_width"]
-        except KeyError:
-            # See Spectrograph.rescale_parameters
-            width = round(self.extraction["xdisp_width_insigma"] * np.median(xdisp_sigmas) )
+        width = self._get_xdisp_width()
 
         # This assumes optimal extraction, only the variance depends
         # on detector parameters.
