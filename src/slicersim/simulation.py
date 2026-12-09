@@ -1470,9 +1470,9 @@ class Simulation:
         # This assumes optimal extraction, only the variance depends
         # on detector parameters.
         # takes ~300ms
-        sig_cube, var_cube = self.detector.estimate_spx_spectrum(
+        sig_cube, var_cube = self.spectrograph.estimate_spx_spectrum(
             cube,               # (nlbda, ny, nx) [ph/s]
-            sigma=xdisp_sigmas,       # (nlbda,) [px]
+            self.detector,
             width=width)
 
 

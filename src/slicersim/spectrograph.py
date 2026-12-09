@@ -2624,7 +2624,7 @@ class MLASpectrograph(Spectrograph):
         # and the rest (normal spectrograph)
         return super().update(reset_others=False, **kwargs)
 
-    def get_xdisp_sigma_spectral(self, xdims=0, xdisp_sigma=None): # pragma: no cover
+    def get_xdisp_sigma_spectral(self, xdisp_sigma=None): # pragma: no cover
         """Get the cross-dispersion stddev, in pixels.
 
         The total (Gaussian) cross-dispersion profile is the quadratic sum
@@ -2635,13 +2635,8 @@ class MLASpectrograph(Spectrograph):
         - the achromatic component, with constant stddev (including the
           instrumental PSF, see `~Spectrograph.get_instrumental_psf`).
 
-        If needed, the 1D vector can be embedded in a N-dim array of
-        shape ``(nlbda,) + (1,)*xdims``.
-
         Parameters
         ----------
-        xdims : int, optional
-            Extra dimensions to be appended. Default is 0.
         xdisp_sigma : float, optional
             Constant sigma override in pixels. If None,
             ``xdispersion["sigma"]`` is used. Default is None.
@@ -2649,7 +2644,7 @@ class MLASpectrograph(Spectrograph):
         Returns
         -------
         numpy.ndarray
-            Total sigma in pixels.
+            Total sigma in pixels, shape (nlbda,).
         """
         if xdisp_sigma is None:
             xdisp_sigma = self.xdispersion["sigma"]
@@ -2662,8 +2657,58 @@ class MLASpectrograph(Spectrograph):
         return self._get_chromatic_sigma(self.lbda,
                                          chromatic_sigma=self.xdispersion["sigma_spectral"],
                                          constant_sigma=xdisp_sigma,
-                                         wref=self.lbda_ref,
-                                         xdims=xdims)
+                                         wref=self.lbda_ref)
+
+    def estimate_spx_spectrum(self, flux, detector, width=5, xdisp_sigma=None): # pragma: no cover
+        """Estimate the extracted spaxel spectra and their variance.
+
+        Each spaxel trace is spread on the detector along the
+        cross-dispersion direction following a (pixel-integrated) Gaussian
+        profile of stddev `get_xdisp_sigma_spectral` over ``width`` pixels.
+        The signal and variance are computed per detector pixel, and the
+        spectra are then extracted with a cross-dispersion weighted
+        least-square ("optimal") extraction.
+
+        Parameters
+        ----------
+        flux : array_like
+            Incident flux in ph/s per spaxel, shape (nlbda, ny, nx).
+        detector : `~slicersim.detector.Detector`
+            Detector converting the incident flux into signal and variance.
+        width : int, optional
+            Width of the cross-dispersion aperture, in pixels. Default is 5.
+        xdisp_sigma : float, optional
+            Constant cross-dispersion sigma override in pixels
+            (see `get_xdisp_sigma_spectral`). Default is None.
+
+        Returns
+        -------
+        signal, variance : numpy.ndarray
+            (nlbda, ny, nx) signal [ADU] and variance [ADU^2], per ramp.
+        """
+        from .utils import integ_gaussian1D_erf
+        if int(width) != width:
+            raise ValueError(f"width must be an integer, {width=}")
+
+        width = int(width)
+        # Normalized cross-dispersion profile
+        sigma = self.get_xdisp_sigma_spectral(xdisp_sigma=xdisp_sigma)  # (nlbda,) [px]
+        y_edges = np.linspace(-width / 2, width / 2, width + 1)        # (width+1,)
+        profile = integ_gaussian1D_erf(y_edges, sigma[:, None], normed=True)  # (nlbda, width)
+        profile = profile[:, None, None, :]                             # (nlbda, 1, 1, width)
+
+        # Total incident signal [ADU]
+        photonflux_to_adu = detector.photonflux_to_adu(lbda=self.lbda)  # (nlbda,)
+        signal = flux * photonflux_to_adu[:, None, None]                 # (nlbda, ny, nx)
+
+        # Detector signal and variance per pixel, (nlbda, ny, nx, width)
+        _, pixel_var = detector.estimate_pixel_signal(profile * flux[..., None],
+                                                      lbda=self.lbda)
+
+        # Optimal extraction variance. Saturated px (infinite variance) do not contribute.
+        variance = 1 / (profile**2 / pixel_var).sum(axis=-1)             # (nlbda, ny, nx)
+
+        return signal, variance
 
     def get_nea_spatial(self, position=(0, 0), in_spaxels=True, guiding_sigma=None): # pragma: no cover
         """Get the noise equivalent area of the spatial PSF.
