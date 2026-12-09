@@ -479,3 +479,20 @@ def test_thermal_dark_inputs(simu):
     # kept by reset_cache (called by fetch_snr)
     _ = simu.fetch_snr(10)
     assert detector._cached_thermal is not None
+
+
+def test_mla_simulation(default_config):
+    """An MLA simulation (slicer=False) produces cube, spectrum and SNR."""
+    from slicersim.spectrograph import MLASpectrograph
+    simu = Simulation.from_config(default_config, slicer=False)
+    assert isinstance(simu.spectrograph, MLASpectrograph)
+
+    sig_cube, var_cube = simu.get_cube()
+    nlbda = len(simu.spectrograph.lbda)
+    assert sig_cube.shape == var_cube.shape
+    assert sig_cube.shape[0] == nlbda and sig_cube.ndim == 3
+    assert np.isfinite(var_cube).all() and (var_cube > 0).all()
+
+    lbda, spec, var = simu.get_spectrum(incl_error=True)
+    assert spec.shape == lbda.shape == var.shape
+    assert np.nanmedian(simu.get_snr()) > 0

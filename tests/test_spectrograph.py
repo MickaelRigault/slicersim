@@ -185,3 +185,43 @@ def test_lbda_from_resolution_power():
     lbda, lbda_edges = lbda_from_resolution_power([5000, 10000], 100, npx_resolution=3)
     assert len(lbda_edges) == len(lbda)+1
     assert np.isclose(lbda/np.diff(lbda_edges) / 3, 100, rtol=0.01).all()
+
+
+# ======= #
+#   MLA   #
+# ======= #
+@pytest.fixture
+def mla(default_config):
+    from slicersim.spectrograph import MLASpectrograph
+    telescope = Telescope.from_config( default_config["telescope"] )
+    return MLASpectrograph.from_config( default_config["spectrograph"], telescope=telescope)
+
+
+def test_mla_xdisp_sigma(mla):
+    """Cross-dispersion sigma is (nlbda,) and grows with the constant term."""
+    sigma = mla.get_xdisp_sigma_spectral()
+    assert sigma.shape == mla.lbda.shape
+    assert (sigma > 0).all()
+    # larger constant sigma gives larger total sigma
+    assert (mla.get_xdisp_sigma_spectral(xdisp_sigma=2) > sigma).all()
+
+
+def test_mla_estimate_spx_spectrum(mla, default_config):
+    """MLA optimal extraction returns flux-shaped signal and variance."""
+    from slicersim.detector import Detector
+    detector = Detector.from_config(default_config["detector"], lbda=mla.lbda,
+                                    thermaloptics=mla.optics)
+    flux = np.full((len(mla.lbda), 3, 4), 10.) # ph/s
+
+    signal, variance = mla.estimate_spx_spectrum(flux, detector, width=7)
+    assert signal.shape == flux.shape
+    assert variance.shape == flux.shape
+    assert np.isfinite(variance).all() and (variance > 0).all()
+    assert np.allclose(signal, flux * detector.photonflux_to_adu(lbda=mla.lbda)[:, None, None])
+
+    # spreading the trace over more pixels cannot decrease the variance (more read noise)
+    _, variance_wide = mla.estimate_spx_spectrum(flux, detector, width=7, xdisp_sigma=3)
+    assert (variance_wide >= variance).all()
+
+    with pytest.raises(ValueError):
+        mla.estimate_spx_spectrum(flux, detector, width=2.5)
