@@ -122,6 +122,7 @@ bug reports and contributions are welcome.
    galaxy_models
    instrument
    anamorphosis
+   nea
    tutorials
 
 .. toctree::

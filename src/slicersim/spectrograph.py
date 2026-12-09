@@ -996,8 +996,11 @@ class Spectrograph:
         #     Not the spatial PSF
         #     => the effective "sigma" thus is just guiding_sigma
         if self._SPECTROGRAPH_TYPE == "slicer" and incl_instrument:
-            inst_psf = self.get_instrumental_psf(in_spaxels=True) # in spaxels
+            inst_psf = self.get_instrumental_psf() # in detector pixels
             if inst_psf is not None: # if None, nothing to do.
+                # detector pixels -> spaxels: a slice width is imaged on
+                # _ANAMORPHOSE detector pixels (see docs/anamorphosis.rst)
+                inst_psf = inst_psf / self._ANAMORPHOSE
                 # make sure the inst_psf is 2d (x and y)
                 inst_psf = np.full((2,), inst_psf)
                 # and remove the "axis=0" contribution (see LSF)
@@ -1233,14 +1236,17 @@ class Spectrograph:
 
         return psf  # (nlbda, ny, nx)
 
-    def get_instrumental_psf(self, spotsize=None, expected_size=2,
-                                 in_spaxels=True):
-        """Get the contribution of the spectrograph to the total spot size.
+    def get_instrumental_psf(self, spotsize=None, expected_size=2):
+        """Get the contribution of the spectrograph to the spot size, in detector pixels.
 
         This contribution is null if ``spotsize <= expected_size``. Otherwise,
         it is the Gaussian sigma
-        ``extra_pixels = np.sqrt(spotsize**2 - expected_size**2) / 2``,
-        further divided by the anamorphosis factor for slicer spectrographs.
+        ``np.sqrt(spotsize**2 - expected_size**2) / 2``, in detector pixels.
+
+        The result is always in detector pixels: converting it to spaxels
+        depends on the spectrograph design and on the direction, and is done
+        by the callers (see `get_additonal_spatial_scatter` for a slicer and
+        `MLASpectrograph.get_xdisp_sigma_spectral` for an MLA).
 
         Parameters
         ----------
@@ -1251,15 +1257,11 @@ class Spectrograph:
         expected_size : float, optional
             Expected geometric footprint (in pixels) of the PSF on the
             detector. Default is 2.
-        in_spaxels : bool, optional
-            If True, return the extra scattering in spaxels (spaxel = pixel
-            for a slicer along the slice), otherwise in arcsec.
-            Default is True.
 
         Returns
         -------
-        float or numpy.ndarray or None
-            Extra scattering (Gaussian sigma), in spaxels or arcsec.
+        float or None
+            Extra scattering (Gaussian sigma), in detector pixels.
             None if ``spotsize <= expected_size``.
         """
         if spotsize is None:
@@ -1270,19 +1272,7 @@ class Spectrograph:
 
         # additional contribution (assumed gaussian) for the effective spotsize
         # The divided by 2 is because extra_pixel is consistent with a gaussian sigma.
-        extra_pixels = np.sqrt(spotsize**2 - expected_size**2) / 2.
-
-        # now including anamorphose:
-        if self.type == "slicer":
-            extra_pixels /= self._ANAMORPHOSE # anamorphose is > 1, so this reduces the extra_pixels
-
-        # get the scatter scale in pixels/spaxels
-        # pixels/spaxels: same for a slicer in that direction
-        if in_spaxels:
-            return extra_pixels
-
-        # or get this scale in arcsec
-        return extra_pixels * self.spx_spatial_scale # in arsec
+        return np.sqrt(spotsize**2 - expected_size**2) / 2. # [detector pixels]
 
     # - internal tricks
     def _apply_additional_scatter(self, image, guiding, oversampling=1, in_units="arcsec"):
@@ -1381,63 +1371,98 @@ class Spectrograph:
 
         return slices
 
-    def get_nea(self, position=(0, 0), nea_spatial=None, nea_pixels=None): # pragma: no cover
-        """Noise Equivalent Area (PSF -> Spaxel -> detector).
+    def get_nea(self, position=(0, 0), profile="default", incl_instrument=True,
+                guiding_sigma=None, nea_spatial=None, nea_pixels=None, **kwargs): # pragma: no cover
+        """Get the noise equivalent area (PSF -> spaxels -> detector pixels).
+
+        This is the product of the spatial NEA (`get_nea_spatial`, in
+        spaxels) and of the number of detector pixels per spaxel and
+        wavelength bin (`get_nea_pixels`), i.e. the effective number of
+        detector pixels contributing noise to an optimally extracted point
+        source, per wavelength bin.
 
         Parameters
         ----------
         position : tuple of float, optional
-            Position of the PSF in spaxels. Ignored if ``nea_spatial`` is
-            given. Default is ``(0, 0)``.
+            ``(x, y)`` position of the PSF, in spaxels from the grid center.
+            Ignored if ``nea_spatial`` is given. Default is ``(0, 0)``.
+        profile : str, optional
+            Spatial PSF profile (see `get_spatial_psf`). Ignored if
+            ``nea_spatial`` is given. Default is ``"default"``.
+        incl_instrument : bool, optional
+            If True, include the instrumental PSF (see
+            `get_instrumental_psf`): in the spatial PSF for a slicer, in the
+            cross-dispersion profile for an MLA. Default is True.
+        guiding_sigma : float, optional
+            Guiding sigma override in arcsec (see `get_spatial_psf`). Ignored
+            if ``nea_spatial`` is given. Default is None.
         nea_spatial : float or array_like, optional
-            Noise equivalent area of the spatial PSF (in spaxels).
-            If None, `get_nea_spatial` is used. Default is None.
+            Spatial NEA, in spaxels. If None, `get_nea_spatial` is used.
+            Default is None.
         nea_pixels : float or array_like, optional
-            Noise equivalent area of a spaxel/slice caused by the
-            cross-dispersion (in pixels). If None, ``get_nea_pixels()`` is
-            used (only defined for `SlicerSpectrograph` and
-            `MLASpectrograph`). Default is None.
-
-        Returns
-        -------
-        float or numpy.ndarray
-            Total noise equivalent area, in pixels.
-        """
-
-        # NEA_Spatial PSF on the MLA (2D) / Slicer (1d) | in slice / spaxel
-        if nea_spatial is None:
-            nea_spatial = self.get_nea_spatial(position=position)
-
-        # NEA_pixel of 1 spaxel / slice on the dectetor
-        if nea_pixels is None:
-            nea_pixels = self.get_nea_pixels()
-
-        return nea_spatial * nea_pixels
-
-    def get_nea_telescope_airy(self, position=(0, 0), in_spaxels=True): # pragma: no cover
-        """Get the noise equivalent area of the telescope Airy disk.
-
-        Parameters
-        ----------
-        position : tuple of float, optional
-            Position of the PSF in spaxels. Default is ``(0, 0)``.
-        in_spaxels : bool, optional
-            If True, return the NEA in spaxels. Only True is currently
-            supported. Default is True.
+            Number of pixels per spaxel and wavelength bin. If None,
+            ``get_nea_pixels()`` is used (only defined for
+            `SlicerSpectrograph` and `MLASpectrograph`). Default is None.
+        **kwargs
+            Goes to ``get_nea_pixels`` (e.g. ``width`` for an MLA).
 
         Returns
         -------
         numpy.ndarray
-            NEA of the Airy disk as a function of wavelength.
-
-        See Also
-        --------
-        slicersim.telescope.Telescope.get_nea_airy : The method called.
+            Total noise equivalent area, in detector pixels, of shape
+            ``(nlbda,)``.
         """
-        if in_spaxels:
-            norm_scale = self.spx_spatial_scale
+        if nea_spatial is None:
+            nea_spatial = self.get_nea_spatial(position=position, profile=profile,
+                                               incl_instrument=incl_instrument,
+                                               guiding_sigma=guiding_sigma)
 
-        return self.telescope.get_nea_airy(self.lbda, norm_scale=norm_scale, position=position)
+        if nea_pixels is None:
+            nea_pixels = self.get_nea_pixels(incl_instrument=incl_instrument, **kwargs)
+
+        return nea_spatial * nea_pixels
+
+    def get_nea_spatial(self, position=(0, 0), profile="default", incl_instrument=True,
+                        guiding_sigma=None): # pragma: no cover
+        """Get the noise equivalent area of the spatial PSF, in spaxels.
+
+        That is, the effective number of spaxels contributing noise to an
+        optimally extracted point source: ``1 / sum p**2`` with ``p`` the
+        fraction of the total flux in each spaxel (see `get_spatial_psf`).
+        For a unit variance per spaxel, this is the variance of the optimal
+        estimate of the total flux. It equals ``(sum p)**2 / sum p**2`` when
+        the whole PSF is in the field, and increases when part of the flux
+        falls outside of it.
+
+        It is computed on the actual spaxel grid, so it depends on the
+        position of the source within its spaxel, not on its distance to the
+        grid center (unless near the edges of the field).
+
+        Parameters
+        ----------
+        position : tuple of float, optional
+            ``(x, y)`` position of the PSF, in spaxels from the grid center.
+            Default is ``(0, 0)``.
+        profile : str, optional
+            Spatial PSF profile (see `get_spatial_psf`), e.g. ``"default"``
+            (Gaussian) or ``"airy"``. Default is ``"default"``.
+        incl_instrument : bool, optional
+            If True, include the instrumental PSF (only affects the spatial
+            PSF of a slicer, see `get_additonal_spatial_scatter`).
+            Default is True.
+        guiding_sigma : float, optional
+            Guiding sigma override in arcsec. If None,
+            ``spatial_psf["guiding_sigma"]`` is used. Default is None.
+
+        Returns
+        -------
+        numpy.ndarray
+            Noise equivalent area in spaxels, of shape ``(nlbda,)``.
+        """
+        psf = self.get_spatial_psf(profile=profile, position=position,
+                                   guiding_sigma=guiding_sigma,
+                                   incl_instrument=incl_instrument) # (nlbda, ny, nx), fraction of the total flux
+        return 1 / np.sum(psf**2, axis=(-2, -1))
 
     # ------------- #
     #   Others      #
@@ -2005,45 +2030,6 @@ class Spectrograph:
         return cube
         #return bin_array(cube, (1, *self._ANAMORPHOSE), function=np.sum)
 
-    # ------------ #
-    #   GETTER     #
-    # ------------ #
-    def get_nea_spatial(self, position=(0, 0), in_spaxels=True, guiding_sigma=None): # pragma: no cover
-        """Get the noise equivalent area of the spatial PSF.
-
-        That is, the equivalent number of spaxels contributing noise.
-
-        Parameters
-        ----------
-        position : tuple of float, optional
-            Position of the PSF, in spaxels. Default is ``(0, 0)``.
-        in_spaxels : bool, optional
-            If True, return the area in spaxels, otherwise in arcsec².
-            Default is True.
-        guiding_sigma : float, optional
-            Guiding sigma override in arcsec (see `get_psf_sigma_spectral`).
-            Default is None.
-
-        Returns
-        -------
-        numpy.ndarray
-            Noise equivalent area as a function of wavelength.
-
-        Raises
-        ------
-        NotImplementedError
-            If the spatial PSF profile is not Gaussian.
-        """
-        from .nea import get_2dnorm_nea
-
-        if self.spatial_psf["profile"] not in ("normal", "norm", "gaussian"):
-            raise NotImplementedError(f"only gaussian spatial PSF profile implemented, but: {self.spatial_psf['profile']=}")
-
-        sigma_at_spectro = self.get_psf_sigma_spectral(in_spaxels=in_spaxels,
-                                                       guiding_sigma=guiding_sigma)
-
-        return get_2dnorm_nea(sigma_at_spectro, mean=position)
-
     #
     # - tools
     #
@@ -2110,6 +2096,9 @@ class Spectrograph:
     def show_nea(self, ax=None, position=(0, 0), legend=True): # pragma: no cover
         """Show the total noise equivalent area as a function of wavelength.
 
+        The Gaussian (default) and Airy profiles are computed with the same
+        guiding and instrumental components, see `get_nea`.
+
         Parameters
         ----------
         ax : matplotlib.axes.Axes, optional
@@ -2132,17 +2121,14 @@ class Spectrograph:
             fig = ax.figure
 
         # data
-        nea_spatial = self.get_nea_spatial(in_spaxels=True, position=position)
-        nea_no_guiding = self.get_nea_spatial(guiding_sigma=0, in_spaxels=True, position=position)
-        nea_telescope = self.get_nea_telescope_airy(in_spaxels=True, position=position)
+        nea_pixels = self.get_nea_pixels()
+        nea = self.get_nea(position=position, nea_pixels=nea_pixels)
+        nea_no_guiding = self.get_nea(position=position, guiding_sigma=0, nea_pixels=nea_pixels)
+        nea_airy = self.get_nea(position=position, profile="airy", nea_pixels=nea_pixels)
 
-        ax.plot(self.lbda, self.get_nea(position=position, nea_spatial=nea_spatial),
-                color="#194D80", label="total")
-        ax.plot(self.lbda, self.get_nea(position=position, nea_spatial=nea_no_guiding),
-                color="#194D80", ls="--", label="without guiding")
-        ax.plot(self.lbda, self.get_nea(position=position, nea_spatial=nea_telescope),
-                color="#F8AD05", label="airy from telescope")
-        ax.legend(fontsize="small", frameon=False)
+        ax.plot(self.lbda, nea, color="#194D80", label="gaussian")
+        ax.plot(self.lbda, nea_no_guiding, color="#194D80", ls="--", label="gaussian, without guiding")
+        ax.plot(self.lbda, nea_airy, color="#F8AD05", label="airy")
 
         ax.set_xlabel(r"wavelength [$\AA$]", fontsize="large")
         ax.set_ylabel("NEA [in pixels]", fontsize="large")
@@ -2154,6 +2140,9 @@ class Spectrograph:
     def show_nea_spatial(self, ax=None, position=(0, 0), legend=True): # pragma: no cover
         """Show the spatial noise equivalent area as a function of wavelength.
 
+        The Gaussian (default) and Airy profiles are computed with the same
+        guiding and instrumental components, see `get_nea_spatial`.
+
         Parameters
         ----------
         ax : matplotlib.axes.Axes, optional
@@ -2176,13 +2165,13 @@ class Spectrograph:
             fig = ax.figure
 
         # data
-        nea = self.get_nea_spatial(in_spaxels=True, position=position)
-        nea_no_guiding = self.get_nea_spatial(guiding_sigma=0, in_spaxels=True, position=position)
-        nea_telescope = self.get_nea_telescope_airy(in_spaxels=True, position=position)
+        nea = self.get_nea_spatial(position=position)
+        nea_no_guiding = self.get_nea_spatial(position=position, guiding_sigma=0)
+        nea_airy = self.get_nea_spatial(position=position, profile="airy")
 
-        ax.plot(self.lbda, nea, color="#194D80", label="total")
-        ax.plot(self.lbda, nea_no_guiding, color="#194D80", ls="--", label="without guiding")
-        ax.plot(self.lbda, nea_telescope, color="#F8AD05", label="airy from telescope")
+        ax.plot(self.lbda, nea, color="#194D80", label="gaussian")
+        ax.plot(self.lbda, nea_no_guiding, color="#194D80", ls="--", label="gaussian, without guiding")
+        ax.plot(self.lbda, nea_airy, color="#F8AD05", label="airy")
 
         ax.set_xlabel(r"wavelength [$\AA$]", fontsize="large")
         ax.set_ylabel("NEA [in spaxels]", fontsize="large")
@@ -2226,8 +2215,8 @@ class Spectrograph:
         norm_scale = 1 if in_arcsec else self.spx_spatial_scale
         norm_sampling = self.spx_spatial_scale if in_arcsec else 1
         # sigma
-        sigma_at_mla = self.get_psf_sigma_spectral(in_spaxels=in_spaxels, guiding_sigma=guiding_arcsec)
-        sigma_at_mla_no_guiding = self.get_psf_sigma_spectral(in_spaxels=in_spaxels, guiding_sigma=0)
+        sigma_at_mla = self.get_psf_sigma_spectral(in_spaxels=in_spaxels, guiding_sigma=guiding_arcsec)[:, 0, 0]
+        sigma_at_mla_no_guiding = self.get_psf_sigma_spectral(in_spaxels=in_spaxels, guiding_sigma=0)[:, 0, 0]
         radius = self.telescope.get_airy_radius(self.lbda, norm_scale=norm_scale)
 
         ax.plot(self.lbda, 2.35 * sigma_at_mla, color="#194D80", label="total scatter")
@@ -2524,13 +2513,24 @@ class SlicerSpectrograph(Spectrograph):
         self._spaxels = {"shape": shape, "spx_scale": spx_scale}
         self._spaxel_coords = {}
 
-    def get_nea_pixels(self):
-        """Get the noise equivalent area of a slice (per wavelength), in pixels.
+    def get_nea_pixels(self, incl_instrument=True, **kwargs):
+        """Get the number of detector pixels per spaxel and wavelength bin.
+
+        For a slicer, one voxel (spaxel x wavelength bin) is one detector
+        pixel (see docs/anamorphosis.rst).
+
+        Parameters
+        ----------
+        incl_instrument : bool, optional
+            Not used for a slicer (the instrumental PSF enters the spatial
+            PSF, see `get_nea_spatial`). Default is True.
+        **kwargs
+            Not used, for API consistency with `MLASpectrograph`.
 
         Returns
         -------
         int
-            Noise equivalent area in pixels (1 for a slicer).
+            1.
         """
         return 1
 
@@ -2624,7 +2624,7 @@ class MLASpectrograph(Spectrograph):
         # and the rest (normal spectrograph)
         return super().update(reset_others=False, **kwargs)
 
-    def get_xdisp_sigma_spectral(self, xdisp_sigma=None): # pragma: no cover
+    def get_xdisp_sigma_spectral(self, xdisp_sigma=None, incl_instrument=True): # pragma: no cover
         """Get the cross-dispersion stddev, in pixels.
 
         The total (Gaussian) cross-dispersion profile is the quadratic sum
@@ -2635,11 +2635,18 @@ class MLASpectrograph(Spectrograph):
         - the achromatic component, with constant stddev (including the
           instrumental PSF, see `~Spectrograph.get_instrumental_psf`).
 
+        All components are in detector pixels: the cross-dispersion profile
+        is measured on the detector, and `~Spectrograph.get_instrumental_psf`
+        returns detector pixels.
+
         Parameters
         ----------
         xdisp_sigma : float, optional
             Constant sigma override in pixels. If None,
             ``xdispersion["sigma"]`` is used. Default is None.
+        incl_instrument : bool, optional
+            If True, include the instrumental PSF in the achromatic
+            component. Default is True.
 
         Returns
         -------
@@ -2649,8 +2656,8 @@ class MLASpectrograph(Spectrograph):
         if xdisp_sigma is None:
             xdisp_sigma = self.xdispersion["sigma"]
 
-        # adding the internal PSF
-        inst_psf = self.get_instrumental_psf(in_spaxels=True)
+        # adding the internal PSF, in detector pixels like xdisp_sigma
+        inst_psf = self.get_instrumental_psf() if incl_instrument else None
         if inst_psf is not None and inst_psf>0:
             xdisp_sigma = np.hypot(xdisp_sigma, inst_psf)
 
@@ -2659,7 +2666,45 @@ class MLASpectrograph(Spectrograph):
                                          constant_sigma=xdisp_sigma,
                                          wref=self.lbda_ref)
 
-    def estimate_spx_spectrum(self, flux, detector, width=5, xdisp_sigma=None): # pragma: no cover
+    def get_xdisp_profile(self, width, xdisp_sigma=None, incl_instrument=True): # pragma: no cover
+        """Get the normalized cross-dispersion profile of a spaxel trace.
+
+        The Gaussian profile of stddev `get_xdisp_sigma_spectral` is
+        integrated over ``width`` detector pixels, centered on the trace.
+
+        Parameters
+        ----------
+        width : int
+            Width of the cross-dispersion aperture, in pixels.
+        xdisp_sigma : float, optional
+            Constant cross-dispersion sigma override in pixels
+            (see `get_xdisp_sigma_spectral`). Default is None.
+        incl_instrument : bool, optional
+            If True, include the instrumental PSF (see
+            `get_xdisp_sigma_spectral`). Default is True.
+
+        Returns
+        -------
+        numpy.ndarray
+            Fraction of the flux per pixel, shape (nlbda, width).
+
+        Raises
+        ------
+        ValueError
+            If ``width`` is not an integer.
+        """
+        from .utils import integ_gaussian1D_erf
+        if int(width) != width:
+            raise ValueError(f"width must be an integer, {width=}")
+
+        width = int(width)
+        sigma = self.get_xdisp_sigma_spectral(xdisp_sigma=xdisp_sigma,
+                                              incl_instrument=incl_instrument)  # (nlbda,) [px]
+        y_edges = np.linspace(-width / 2, width / 2, width + 1)          # (width+1,)
+        return integ_gaussian1D_erf(y_edges, sigma[:, None], normed=True)  # (nlbda, width)
+
+    def estimate_spx_spectrum(self, flux, detector, width=5, xdisp_sigma=None,
+                              incl_instrument=True): # pragma: no cover
         """Estimate the extracted spaxel spectra and their variance.
 
         Each spaxel trace is spread on the detector along the
@@ -2680,21 +2725,18 @@ class MLASpectrograph(Spectrograph):
         xdisp_sigma : float, optional
             Constant cross-dispersion sigma override in pixels
             (see `get_xdisp_sigma_spectral`). Default is None.
+        incl_instrument : bool, optional
+            If True, include the instrumental PSF in the cross-dispersion
+            profile. Default is True.
 
         Returns
         -------
         signal, variance : numpy.ndarray
             (nlbda, ny, nx) signal [ADU] and variance [ADU^2], per ramp.
         """
-        from .utils import integ_gaussian1D_erf
-        if int(width) != width:
-            raise ValueError(f"width must be an integer, {width=}")
-
-        width = int(width)
         # Normalized cross-dispersion profile
-        sigma = self.get_xdisp_sigma_spectral(xdisp_sigma=xdisp_sigma)  # (nlbda,) [px]
-        y_edges = np.linspace(-width / 2, width / 2, width + 1)        # (width+1,)
-        profile = integ_gaussian1D_erf(y_edges, sigma[:, None], normed=True)  # (nlbda, width)
+        profile = self.get_xdisp_profile(width, xdisp_sigma=xdisp_sigma,
+                                         incl_instrument=incl_instrument)  # (nlbda, width)
         profile = profile[:, None, None, :]                             # (nlbda, 1, 1, width)
 
         # Total incident signal [ADU]
@@ -2710,60 +2752,44 @@ class MLASpectrograph(Spectrograph):
 
         return signal, variance
 
-    def get_nea_spatial(self, position=(0, 0), in_spaxels=True, guiding_sigma=None): # pragma: no cover
-        """Get the noise equivalent area of the spatial PSF.
+    def get_nea_pixels(self, width=None, incl_instrument=True): # pragma: no cover
+        """Get the noise equivalent area of a spaxel trace, in pixels.
 
-        That is, the equivalent number of spaxels contributing noise.
+        That is, the effective number of detector pixels contributing noise
+        to the optimal cross-dispersion extraction of one spaxel (see
+        `estimate_spx_spectrum`), per wavelength bin: ``1 / sum p**2`` with
+        ``p`` the fraction of the spaxel flux in each pixel of the aperture
+        (see `get_xdisp_profile`). It increases if the aperture truncates
+        the profile.
 
         Parameters
         ----------
-        position : tuple of float, optional
-            Position of the PSF, in spaxels. Default is ``(0, 0)``.
-        in_spaxels : bool, optional
-            If True, return the area in spaxels, otherwise in arcsec².
-            Default is True.
-        guiding_sigma : float, optional
-            Guiding sigma override in arcsec (see `get_psf_sigma_spectral`).
-            Default is None.
+        width : int, optional
+            Width of the cross-dispersion aperture, in pixels. If None, the
+            aperture covers the full profile (+/-5 sigma). Default is None.
+        incl_instrument : bool, optional
+            If True, include the instrumental PSF in the cross-dispersion
+            profile. Default is True.
 
         Returns
         -------
         numpy.ndarray
-            Noise equivalent area as a function of wavelength.
-
-        Raises
-        ------
-        NotImplementedError
-            If the spatial PSF profile is not Gaussian.
-        """
-        from .nea import get_2dnorm_nea
-
-        if self.spatial_psf["profile"] not in ("normal", "norm", "gaussian"):
-            raise NotImplementedError(f"only gaussian spatial PSF profile implemented, but: {self.spatial_psf['profile']=}")
-
-        sigma_at_mla = self.get_psf_sigma_spectral(in_spaxels=in_spaxels,
-                                                   guiding_sigma=guiding_sigma)
-        return get_2dnorm_nea(sigma_at_mla, mean=position)
-
-    def get_nea_pixels(self): # pragma: no cover
-        """Get the noise equivalent area of a spaxel trace, in pixels.
-
-        Returns
-        -------
-        numpy.ndarray
-            Noise equivalent area in pixels, as a function of wavelength.
+            Noise equivalent area in pixels, of shape ``(nlbda,)``.
 
         Raises
         ------
         NotImplementedError
             If the cross-dispersion profile is not Gaussian.
         """
-        from .nea import get_1dnorm_nea
         if self.xdispersion["profile"] not in ("normal", "norm", "gaussian"):
             raise NotImplementedError(f"only gaussian xdispersion PSF profile implemented, but: {self.xdispersion['profile']=}")
 
-        sigma_xdisp_at_detector = self.get_xdisp_sigma_spectral()  # in pixels
-        return get_1dnorm_nea(sigma_xdisp_at_detector)
+        if width is None:
+            sigma = self.get_xdisp_sigma_spectral(incl_instrument=incl_instrument)
+            width = 2 * int(np.ceil(5 * sigma.max())) + 1
+
+        profile = self.get_xdisp_profile(width, incl_instrument=incl_instrument) # (nlbda, width), fraction of the flux
+        return 1 / np.sum(profile**2, axis=-1)
 
     # ============== #
     #   Properties   #

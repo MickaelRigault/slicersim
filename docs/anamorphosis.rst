@@ -76,8 +76,9 @@ It does **not** show up as extra pixels per wavelength bin.
 ``slicersim``'s PSF model makes the same assumption.
 :meth:`~slicersim.spectrograph.Spectrograph.get_instrumental_psf` takes the
 "expected geometric footprint" of the slit to be ``expected_size = 2``
-pixels, and divides the extra blur by ``_ANAMORPHOSE`` to turn detector
-pixels into slice widths.
+pixels and returns the extra blur in detector pixels. For a slicer, it is
+then divided by ``_ANAMORPHOSE`` to turn detector pixels into slice widths
+(:meth:`~slicersim.spectrograph.Spectrograph.get_additonal_spatial_scatter`).
 
 How ``slicersim`` does it
 -------------------------

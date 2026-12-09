@@ -8,13 +8,42 @@ The NEA of a PSF sampled on pixels :math:`p_i` is
     \times \Delta,
 
 where :math:`\Delta` is the pixel area (or size in 1D) when the result is
-normalized by the sampling step, such that it does not depend on the
-sampling of the PSF.
+normalized by the sampling step.
+
+Two different quantities can be computed:
+
+- the **pixel NEA**, from a PSF integrated over the actual pixels (e.g.
+  `get_1dnorm_nea`, `get_2dnorm_nea` with a grid step of 1 pixel). This is
+  the quantity that sets the variance of an optimal extraction, and it
+  depends on the pixel size and on the position of the source within its
+  pixel;
+- the **continuous NEA**, from a PSF evaluated on a grid much finer than
+  the pixels (e.g. `get_2dpsf_nea`). It does not depend on the sampling,
+  and is smaller than the pixel NEA.
+
+Grids are given as pixel centers, ``"-7:7:15j"`` meaning pixels centered on
+-7, ..., 7, with (0, 0) at the center of a pixel. They must be large enough
+to contain the PSF (about +/-5 sigma around the source); otherwise the PSF is
+truncated and the NEA underestimated.
+
+For the NEA of a simulated instrument, use
+`~slicersim.spectrograph.Spectrograph.get_nea_spatial`, computed on the
+actual spaxel grid.
 """
 
 import warnings
 
 import numpy as np
+
+
+def _parse_grid(xx):
+    """Parse a grid given as a `numpy.r_` slice string (e.g. ``"-7:7:15j"``) or an array."""
+    if isinstance(xx, str):
+        start, stop, step = xx.split(":")
+        step = complex(step) if step.strip().endswith("j") else float(step)
+        return np.r_[float(start):float(stop):step]
+
+    return np.asarray(xx)
 
 
 # ========================= #
@@ -142,9 +171,7 @@ def get_1d_nea(func, xx="-7:7:15j", norm_by_step=True, **kwargs): # pragma: no c
     numpy.ndarray
         NEA (integrated over ``xx``), of shape ``(n,)``.
     """
-    if type(xx) is str:
-        xx = eval(f"np.r_[{xx}]")
-
+    xx = _parse_grid(xx)
     if norm_by_step:
         norm = xx[1]-xx[0]
     else:
@@ -186,11 +213,8 @@ def get_2d_nea(func, xx="-7:7:15j", yy="-7:7:15j",
     return an array with at least one leading axis, i.e. of shape
     ``(n, M, N)``, for the NEA to be computed over the 2D images.
     """
-    if type(xx) is str:
-        xx = eval(f"np.r_[{xx}]")
-    
-    if type(yy) is str:
-        yy = eval(f"np.r_[{yy}]")
+    xx = _parse_grid(xx)
+    yy = _parse_grid(yy)
 
     if norm_by_step:
         norm = (xx[1]-xx[0]) * (yy[1]-yy[0])
@@ -206,16 +230,16 @@ def get_2d_nea(func, xx="-7:7:15j", yy="-7:7:15j",
 def get_1dnorm_nea(sigma, xx="-7:7:15j", mean=0): # pragma: no cover 
     """Get the Noise Equivalent Area (NEA) of a 1D Gaussian.
 
-    This is a shortcut for `get_1d_nea` with
-    ``func=get_gaussian1d`` (see `~slicersim.profiles.get_gaussian1d`) and
-    ``norm_by_step=True``.
+    The Gaussian is integrated over the pixels centered on ``xx`` (see
+    `~slicersim.utils.integ_gaussian1D_erf`), and the NEA is normalized by
+    the pixel size.
 
     Parameters
     ----------
     sigma : float or numpy.ndarray
         Standard deviation(s) of the Gaussian, in units of ``xx``.
     xx : str or array_like, optional
-        Coordinates where the PSF is evaluated. A string is interpreted as a
+        Regularly spaced pixel centers. A string is interpreted as a
         `numpy.r_` slice expression. Default is ``"-7:7:15j"``.
     mean : float, optional
         Mean of the Gaussian. Default is 0.
@@ -225,8 +249,14 @@ def get_1dnorm_nea(sigma, xx="-7:7:15j", mean=0): # pragma: no cover
     numpy.ndarray
         NEA (integrated over ``xx``), in units of ``xx``, one per ``sigma``.
     """
-    from .profiles import get_gaussian1d
-    return get_1d_nea(get_gaussian1d, xx=xx, sigma=sigma, mean=mean)
+    from .utils import integ_gaussian1D_erf
+
+    def _integ_gaussian1d(xx, sigma, mean):
+        step = xx[1] - xx[0]
+        x_edges = np.r_[xx - step / 2, xx[-1] + step / 2]
+        return integ_gaussian1D_erf(x_edges, np.atleast_1d(sigma)[:, None], mu=mean, normed=True)
+
+    return get_1d_nea(_integ_gaussian1d, xx=xx, sigma=sigma, mean=mean)
 
 def get_2dnorm_nea(sigma, xx="-7:7:15j", yy="-7:7:15j", mean=(0,0),
                   norm_by_step = True): # pragma: no cover 
@@ -239,16 +269,16 @@ def get_2dnorm_nea(sigma, xx="-7:7:15j", yy="-7:7:15j", mean=(0,0),
     ----------
     sigma : array_like
         Standard deviations of the Gaussian, in units of ``xx``, of shape
-        ``(n, 1, 2)`` with the last axis being ``(sigma_y, sigma_x)`` (see
-        Notes of `get_2d_nea`).
+        ``(n, 1, 2)`` with the last axis being ``(sigma_y, sigma_x)``, or
+        ``(n, 1, 1)`` for an isotropic Gaussian (see Notes of `get_2d_nea`).
     xx, yy : str or array_like, optional
-        Coordinates where the PSF is evaluated. A string is interpreted as a
+        Regularly spaced pixel centers. A string is interpreted as a
         `numpy.r_` slice expression. Default is ``"-7:7:15j"``.
     mean : tuple of float, optional
         ``(x, y)`` center of the Gaussian. Default is (0, 0).
     norm_by_step : bool, optional
-        Currently ignored: the NEA is always normalized by the pixel area
-        (as with ``norm_by_step=True`` in `get_2d_nea`). Default is True.
+        If True, multiply the NEA by the pixel area (see `get_2d_nea`).
+        Default is True.
 
     Returns
     -------
@@ -257,8 +287,8 @@ def get_2dnorm_nea(sigma, xx="-7:7:15j", yy="-7:7:15j", mean=(0,0),
         of shape ``(n,)``.
     """
     from .profiles import get_gaussian2d
-    return get_2d_nea( get_gaussian2d, xx=xx, yy=yy, norm_by_step=True,
-                       sigma=sigma, mean=mean)
+    return get_2d_nea(get_gaussian2d, xx=xx, yy=yy, norm_by_step=norm_by_step,
+                      sigma=sigma, mean=mean)
     
 
 

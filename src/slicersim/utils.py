@@ -373,11 +373,12 @@ def integ_gaussian2D_erf(xy_edges, sigma, mu=(0, 0), normed=True):
         `numpy.ogrid`).
     sigma : array_like
         Gaussian standard deviations, in the same units as ``xy_edges``, of
-        shape ``(..., 2)`` with the last axis being ``(sigma_y, sigma_x)``.
+        shape ``(..., 2)`` with the last axis being ``(sigma_y, sigma_x)``,
+        or ``(..., 1)`` for an isotropic Gaussian.
         A 2D input of shape ``(nsig, 2)`` is reshaped as ``(nsig, 1, 2)``.
     mu : tuple of float or array_like, optional
-        ``(x, y)`` center of the 2D Gaussian; it must broadcast to the shape
-        of ``sigma``. Default is (0, 0).
+        ``(x, y)`` center of the 2D Gaussian; it must broadcast to
+        ``sigma.shape[:-1] + (2,)``. Default is (0, 0).
     normed : bool, optional
         If True, use a unit-integral Gaussian; otherwise use a Gaussian of
         unit peak amplitude. Default is True.
@@ -416,7 +417,7 @@ def integ_gaussian2D_erf(xy_edges, sigma, mu=(0, 0), normed=True):
     if sigma.ndim == 2 and sigma.shape[0]>1:
         sigma = sigma[:, None, :]
 
-    mu = np.broadcast_to(mu, sigma.shape)
+    mu = np.broadcast_to(mu, sigma.shape[:-1] + (2,)) # sigma may be (..., 1)
     mux = mu[..., 0][..., None] # mu is (x, y)
     muy = mu[..., 1][..., None]
 
