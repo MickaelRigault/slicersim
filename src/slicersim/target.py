@@ -124,7 +124,7 @@ class VirtualTarget:
 
         Parameters
         ----------
-        mapper : slicersim.mapper.SlicerMapper
+        mapper : slicemapper.SlicerMapper
             Mapper describing where each slice falls on the detector.
         sliceid : int or array_like
             Identifier(s) of the slice(s) the cube is projected onto.
@@ -475,7 +475,7 @@ class VirtualTarget:
 
         Parameters
         ----------
-        mapper : slicersim.mapper.SlicerMapper
+        mapper : slicemapper.SlicerMapper
             Mapper describing where each slice falls on the detector.
         cubes : tuple, optional
             Pre-computed cubes to project, to avoid regenerating them.
