@@ -112,7 +112,7 @@ Independent check with the optical design
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 The spot data of the Lazuli optical design
-(:class:`~slicersim.mapper.SlicerMapper`) gives:
+(``SlicerMapper`` of `slicemapper <https://github.com/MickaelRigault/slicemapper>`_) gives:
 
 - **along a slice**, 105–108 detector pixels for the 116 spaxels of a slice;
 - for an emission line at 1.2 µm, a footprint of 320 voxels falls on 383

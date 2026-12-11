@@ -121,7 +121,6 @@ Instrument
    ~detector.Detector
    ~thermal.ThermalOptics
    ~thermal.ThermalRadiation
-   ~mapper.SlicerMapper
 
 Configuration files
 -------------------

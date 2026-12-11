@@ -17,7 +17,6 @@ Every module of ``slicersim``, with all its content.
    slicersim.spectrograph
    slicersim.detector
    slicersim.thermal
-   slicersim.mapper
    slicersim.profiles
    slicersim.nea
    slicersim.iotools

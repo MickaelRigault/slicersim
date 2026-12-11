@@ -558,7 +558,7 @@ class VirtualLazuliTarget:
 
         Parameters
         ----------
-        mapper : slicersim.mapper.SlicerMapper
+        mapper : slicemapper.SlicerMapper
             Mapper describing where each slice falls on the detector.
         cubes : tuple of numpy.ndarray, optional
             ``(cube_narrow, cube_wide)`` to project, to avoid regenerating
@@ -604,7 +604,7 @@ class VirtualLazuliTarget:
 
         Parameters
         ----------
-        mapper : slicersim.mapper.SlicerMapper
+        mapper : slicemapper.SlicerMapper
             Mapper describing where each slice falls on the detector.
         cubes : tuple of numpy.ndarray, optional
             ``(cube_narrow, cube_wide)`` to project. Default is None.
