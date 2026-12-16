@@ -136,6 +136,13 @@ Control the instrument and the scene.
       Why one voxel of a slicer is one detector pixel, and what it does to
       signal-to-noise and exposure times.
 
+   .. grid-item-card:: Light entering the slicer
+      :link: notebooks/advanced_slicer_illumination
+      :link-type: doc
+
+      ``SlicerIllumination``, the input of the pixel-level simulation: a
+      supernova in NGC 0628 and a Fabry-Perot exposure.
+
 .. toctree::
    :hidden:
    :caption: Beginner
@@ -163,3 +170,4 @@ Control the instrument and the scene.
    notebooks/advanced_calspec_and_stdstars
    notebooks/advanced_scene_tutorial
    notebooks/advanced_anamorphosis_pixels_per_voxel
+   notebooks/advanced_slicer_illumination

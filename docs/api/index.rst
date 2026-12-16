@@ -65,6 +65,30 @@ Populations and calibrations
    ~sample.Sample
    ~lazuli.Lazuli3DFlat
 
+Pixel-level simulation input
+----------------------------
+
+The light entering the slicer (plane A), handed over to ``slicemapper``
+for the projection onto the detector pixels, then to ``pyxim`` for the raw
+data. Built with ``SlicerIllumination.from_target(target)``, or
+``target.to_illumination()`` / ``simulation.to_illumination()``.
+
+.. autosummary::
+   :nosignatures:
+
+   ~illumination.SlicerIllumination
+   ~simulation.Simulation.get_slicer_signal
+   ~profiles.integ_airy_gaussian
+
+Units
+-----
+
+.. autosummary::
+   :nosignatures:
+
+   ~units.parse_unit
+   ~units.flambda_to_signal
+
 Instrument-agnostic targets
 ---------------------------
 

@@ -12,6 +12,8 @@ Every module of ``slicersim``, with all its content.
    slicersim.sample
    slicersim.calibration
    slicersim.simulation
+   slicersim.illumination
+   slicersim.units
    slicersim.scene
    slicersim.telescope
    slicersim.spectrograph
