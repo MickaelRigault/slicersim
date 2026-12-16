@@ -5,6 +5,8 @@ Coordinates and sizes are given in "shape units", i.e. in units of the
 (0, 0) at the image center.
 """
 
+from functools import lru_cache
+
 import numpy as np
 from astropy.modeling import functional_models
 from scipy import stats
@@ -468,3 +470,192 @@ def get_gaussian2d(xx, yy, sigma, mean=(0,0), **kwargs):
               **kwargs)
 
     return pixels
+
+
+# ================== #
+#  Radial profiles   #
+# ================== #
+#: First zero of the Bessel function J1: the Airy disk radius is AIRY_FIRST_ZERO / k.
+AIRY_FIRST_ZERO = 3.8317059702075125
+
+
+def get_airy_density(rho):
+    """Get the Airy disk intensity, normalized, in units of its radius.
+
+    Parameters
+    ----------
+    rho : float or array_like
+        Distance to the centre, in units of the Airy disk radius (first
+        minimum).
+
+    Returns
+    -------
+    numpy.ndarray
+        Intensity per unit area (radius^-2), integrating to 1 over the plane:
+        ``k^2 / (4 pi) * (2 J1(k rho) / (k rho))^2`` with ``k`` the first
+        zero of J1.
+    """
+    from scipy.special import j1
+    v = AIRY_FIRST_ZERO * np.asarray(rho, dtype=float)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        airy = np.where(v > 0, (2 * j1(v) / v)**2, 1.)  # 1 at the centre
+
+    return airy * AIRY_FIRST_ZERO**2 / (4 * np.pi)
+
+
+def get_airy_gaussian_density(rho, sigma, nsigma=10, nquad=201):
+    """Get the Airy disk convolved by an isotropic Gaussian, in units of the Airy radius.
+
+    The convolution of two radially symmetric profiles is radially symmetric.
+    With the Airy intensity A and the Gaussian of width sigma, it is the 1D
+    integral
+
+    ``(A * G)(rho) = int A(r) r / sigma^2 exp(-(rho - r)^2 / (2 sigma^2)) i0e(rho r / sigma^2) dr``
+
+    (with ``i0e`` the exponentially scaled Bessel function I0), computed by the
+    trapezoidal rule within ``rho ± nsigma x sigma``.
+
+    Parameters
+    ----------
+    rho : float or array_like
+        Distance to the centre, in units of the Airy disk radius.
+    sigma : float or array_like
+        Gaussian width, in units of the Airy disk radius, broadcastable with
+        ``rho``. 0 means no convolution.
+    nsigma : float, optional
+        Half width of the integration domain, in units of ``sigma``.
+        Default is 10.
+    nquad : int, optional
+        Number of integration points. Default is 201.
+
+    Returns
+    -------
+    numpy.ndarray
+        Intensity per unit area (radius^-2), integrating to 1 over the plane.
+
+    See Also
+    --------
+    get_airy_density : The Airy disk alone (``sigma=0``).
+    """
+    from scipy.special import i0e
+    rho, sigma = np.broadcast_arrays(np.asarray(rho, dtype=float), np.asarray(sigma, dtype=float))
+    density = get_airy_density(rho)
+    convolved = sigma > 0
+    if not np.any(convolved):
+        return density
+
+    rho_, sigma_ = rho[convolved][:, None], sigma[convolved][:, None]
+    # integration points r within rho ± nsigma x sigma (r >= 0)
+    lower = np.clip(rho_ - nsigma * sigma_, 0, None)
+    upper = rho_ + nsigma * sigma_
+    r = lower + (upper - lower) * np.linspace(0, 1, nquad)  # (n, nquad)
+    kernel = r / sigma_**2 * np.exp(-(rho_ - r)**2 / (2 * sigma_**2)) * i0e(rho_ * r / sigma_**2)
+    density = np.array(density, dtype=float)  # writable copy
+    density[convolved] = np.trapezoid(get_airy_density(r) * kernel, r, axis=-1)
+    return density
+
+
+#: Nodes per decade of the guiding width in the tables of `get_airy_gaussian_density` (see `integ_airy_gaussian`).
+AIRY_TABLE_NODES_PER_DECADE = 64
+
+
+@lru_cache(maxsize=512)
+def _get_airy_gaussian_table_(node, rho_max, rho_step=0.01):
+    """Read-only `get_airy_gaussian_density` for sigma = 10**(node / AIRY_TABLE_NODES_PER_DECADE), at rho = k x rho_step."""
+    # computed finely around the core, coarser in the rings, then resampled on a regular grid (fast lookup)
+    rho = np.concatenate([np.arange(0, 5, 0.01), np.arange(5, rho_max + 0.1, 0.05)])
+    density = get_airy_gaussian_density(rho, 10**(node / AIRY_TABLE_NODES_PER_DECADE))
+    table = np.interp(np.arange(int(rho_max / rho_step) + 2) * rho_step, rho, density)
+    table.flags.writeable = False
+    return table
+
+
+def integ_airy_gaussian(x_edges, y_edges, radius, sigma=0, mu=(0, 0), nodes_per_width=2):
+    """Integrate the Airy disk convolved by an isotropic Gaussian over rectangular cells.
+
+    In each cell, the density (see `get_airy_gaussian_density`) is integrated
+    with a Gauss-Legendre quadrature of at least 2 nodes per axis, and at
+    least ``nodes_per_width`` nodes per core width, the core width being
+    ``hypot(0.344 radius, sigma)`` (Gaussian width of the Airy core and of
+    the guiding). The density is interpolated from radial tables computed
+    once per guiding width (cached, ``AIRY_TABLE_NODES_PER_DECADE`` nodes
+    per decade, linear interpolation in between).
+
+    Parameters
+    ----------
+    x_edges : array_like
+        Cell edges along x, of shape ``(nx+1,)``.
+    y_edges : array_like
+        Cell edges along y, of shape ``(ny+1,)``, in the same units as
+        ``x_edges``.
+    radius : float or array_like
+        Airy disk radius (first minimum), one per wavelength, of shape
+        ``(nlbda,)``, in the units of the edges.
+    sigma : float or array_like, optional
+        Gaussian width (e.g. guiding jitter), in the units of the edges,
+        scalar or of shape ``(nlbda,)``. Default is 0 (Airy disk alone).
+    mu : tuple of float, optional
+        ``(x, y)`` centre of the profile. Default is (0, 0).
+    nodes_per_width : float, optional
+        Minimal number of quadrature nodes per core width. Default is 2:
+        better than 1e-3 of the peak for cells of any size (with 1, the Airy
+        rings are under-sampled in cells larger than the core: +0.3% on the
+        total of a Lazuli field at 4000 Å).
+
+    Returns
+    -------
+    numpy.ndarray
+        Fraction of the light within each cell, of shape ``(nlbda, ny, nx)``.
+
+    See Also
+    --------
+    get_airy_gaussian_density : The density being integrated.
+    ~slicersim.utils.integ_gaussian2D_erf : The same for a Gaussian.
+    """
+    from numpy.polynomial.legendre import leggauss
+    x_edges, y_edges = np.asarray(x_edges, dtype=float), np.asarray(y_edges, dtype=float)
+    radius = np.atleast_1d(np.asarray(radius, dtype=float))
+    sigma = np.broadcast_to(np.asarray(sigma, dtype=float), radius.shape)
+    x0, y0 = mu
+    ny, nx = len(y_edges) - 1, len(x_edges) - 1
+    rho_step = 0.01  # step of the radial tables [radius]
+
+    def get_nodes(edges, nnodes):
+        """Gauss-Legendre nodes and weights within each cell, (ncell * nnodes,)."""
+        nodes, weights = leggauss(nnodes)
+        center, half = (edges[1:] + edges[:-1]) / 2, np.diff(edges) / 2
+        return (center[:, None] + half[:, None] * nodes).ravel(), (half[:, None] * weights).ravel()
+
+    # tables up to the farthest cell corner, rounded up to limit the number of cached tables
+    distance_max = np.hypot(np.abs(x_edges - x0).max(), np.abs(y_edges - y0).max())
+    rho_max = 2**int(np.ceil(np.log2(max(distance_max / radius.min(), 8))))
+
+    # the number of nodes follows the core width, that grows with the wavelength
+    core_width = np.hypot(0.344 * radius, sigma)  # 0.344 radius: Gaussian width of the Airy core
+    cell_size = np.array([np.diff(x_edges).max(), np.diff(y_edges).max()])
+    nnodes = np.maximum(2, np.ceil(cell_size[None] * nodes_per_width / core_width[:, None])).astype(int)  # (nlbda, 2)
+
+    fraction = np.zeros((len(radius), ny, nx))
+    grids = {}  # node grid per number of nodes (nx_nodes, ny_nodes)
+    for index_, (radius_, sigma_, nnodes_) in enumerate(zip(radius, sigma, map(tuple, nnodes))):
+        if nnodes_ not in grids:
+            (x_nodes, x_weights), (y_nodes, y_weights) = get_nodes(x_edges, nnodes_[0]), get_nodes(y_edges, nnodes_[1])
+            grids[nnodes_] = (np.hypot(x_nodes[None, :] - x0, y_nodes[:, None] - y0),  # (ny*nnodes, nx*nnodes)
+                              y_weights[:, None] * x_weights[None, :])
+
+        distance, weights = grids[nnodes_]
+        if sigma_ == 0:
+            density = get_airy_density(distance / radius_)
+        else:  # table interpolated linearly in log(sigma) between the two closest ones
+            node = np.log10(sigma_ / radius_) * AIRY_TABLE_NODES_PER_DECADE
+            below = int(np.floor(node))
+            table_below = _get_airy_gaussian_table_(below, rho_max, rho_step)
+            table = table_below + (node - below) * (_get_airy_gaussian_table_(below + 1, rho_max, rho_step) - table_below)
+            # linear interpolation on the regular table (10x faster than np.interp)
+            position = distance / (radius_ * rho_step)
+            index = position.astype(int)
+            density = table[index] + (position - index) * (table[index + 1] - table[index])
+
+        fraction[index_] = (density * weights).reshape(ny, nnodes_[1], nx, nnodes_[0]).sum(axis=(1, 3)) / radius_**2
+
+    return fraction

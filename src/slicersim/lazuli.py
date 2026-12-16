@@ -480,6 +480,58 @@ class VirtualLazuliTarget:
         if which == "current":
             return self.simulation.get_cube(**kwargs)
 
+        cubes = self._call_per_field_(self.simulation.get_cube, which=which, **kwargs)
+        if which == "both":
+            return cubes["narrow"], cubes["wide"]
+
+        return cubes[which]
+
+    def _get_field_simulations_(self):
+        """Copies of the simulation set up for the narrow and the wide field.
+
+        Hook used by `~slicersim.illumination.SlicerIllumination.from_target`
+        (see `_call_per_field_` for the positions in each field).
+
+        Returns
+        -------
+        dict
+            ``{"narrow": simulation, "wide": simulation}``, deep copies.
+        """
+        from copy import deepcopy
+        return self._call_per_field_(lambda: deepcopy(self.simulation), which="both")
+
+    def _call_per_field_(self, func, which="both", **kwargs):
+        """Call a simulation method in the narrow and/or wide field.
+
+        The spectrograph is switched to each requested field, the point source
+        and host positions are converted into that field's spaxel units, and
+        ``func(**kwargs)`` is called. The original setup is restored
+        afterwards.
+
+        Parameters
+        ----------
+        func : callable
+            Bound method of ``self.simulation`` (e.g. ``get_cube``).
+        which : str, optional
+            ``"both"``, ``"narrow"`` or ``"wide"``. Default is ``"both"``.
+        **kwargs
+            Goes to ``func``.
+
+        Returns
+        -------
+        dict
+            ``{field: func(**kwargs)}`` for the requested field(s).
+
+        Raises
+        ------
+        ValueError
+            If ``which`` is not known, or if the current spectrograph setup is
+            neither the narrow nor the wide field.
+        """
+        fields = {"both": ["narrow", "wide"], "narrow": ["narrow"], "wide": ["wide"]}.get(which, None)
+        if fields is None:
+            raise ValueError(f"cannot parse {which=}, use 'both', 'current', 'narrow' or 'wide'")
+
         # let's see which configuration you have
         current_field, current_config = self.get_spectrograph_field()
         if current_field not in ["narrow", "wide"]:
@@ -505,33 +557,25 @@ class VirtualLazuliTarget:
         if host_original_position is not None:
             host_pos_narrow, host_pos_wide = self._get_field_positions(position=host_original_position)
 
+        source_positions = {"narrow": source_pos_narrow, "wide": source_pos_wide} \
+                           if source_original_position is not None else {}
+        host_positions = {"narrow": host_pos_narrow, "wide": host_pos_wide} \
+                         if host_original_position is not None else {}
+
         # let's loop over fields, update the position
         # to that of interest
-        if which in ["both", "narrow"]:
-            self.change_spectrograph("narrow")
-            if source_original_position is not None:
-                self.simulation.update(pointsource__position = source_pos_narrow)
+        outputs = {}
+        for field_ in fields:
+            self.change_spectrograph(field_)
+            if field_ in source_positions:
+                self.simulation.update(pointsource__position = source_positions[field_])
 
-            if host_original_position is not None:
-                self.simulation.update(host__position = host_pos_narrow)
+            if field_ in host_positions:
+                self.simulation.update(host__position = host_positions[field_])
 
-            cubes_narrow = self.simulation.get_cube(**kwargs)
-        else:
-            cubes_narrow = None
+            outputs[field_] = func(**kwargs)
 
-        if which in ["both", "wide"]:
-            self.change_spectrograph("wide")
-            if source_original_position is not None:
-                self.simulation.update(pointsource__position = source_pos_wide)
-
-            if host_original_position is not None:
-                self.simulation.update(host__position = host_pos_wide)
-
-            cubes_wide = self.simulation.get_cube(**kwargs)
-        else:
-            cubes_wide = None
-
-        # revert back to original config (could be )
+        # revert back to original config
         self.change_spectrograph(field=current_field, **current_config)
         if source_original_position is not None:
             self.simulation.update(pointsource__position = source_original_position)
@@ -539,14 +583,7 @@ class VirtualLazuliTarget:
         if host_original_position is not None:
             self.simulation.update(host__position = host_original_position)
 
-        if which == "both":
-            return cubes_narrow, cubes_wide
-
-        elif which == "narrow":
-            return cubes_narrow
-
-        elif which == "wide":
-            return cubes_wide
+        return outputs
 
     def to_image(self, mapper, cubes=None, **kwargs):
         """Project the narrow and wide field cubes onto a single detector image.
@@ -708,8 +745,7 @@ class VirtualLazuliTarget:
 
         Each cube is summed over the wavelength bins within ``lbda_range``,
         and the two resulting images are displayed following the Lazuli
-        layout: the narrow field on top of the wide field, separated by the
-        gap between the two fields (``SPECTROGRAPH_FIELD["hspace"]``).
+        layout (see `show_fields`).
 
         Parameters
         ----------
@@ -720,6 +756,41 @@ class VirtualLazuliTarget:
         lbda_range : list of float
             Wavelength range ``[min, max]`` in Angstrom (observer-frame) over
             which the cubes are summed. Bounds are excluded.
+        axes : tuple of matplotlib.axes.Axes, optional
+            ``(ax_narrow, ax_wide)``, see `show_fields`. Default is None.
+        ref_field : str, optional
+            Field whose image sets the colour normalisation, see
+            `show_fields`. Default is ``"narrow"``.
+        **kwarg
+            Goes to `show_fields`.
+
+        Returns
+        -------
+        matplotlib.figure.Figure
+            The figure containing the axes.
+
+        Examples
+        --------
+        >>> (cube_n, _), (cube_w, _) = target.get_cube(which="both")  # doctest: +SKIP
+        >>> fig = target.show_cube((cube_n, cube_w), lbda_range=[5000, 6000])  # doctest: +SKIP
+        """
+        lbda = self.simulation.spectrograph.lbda
+        flag_slice = (lbda>lbda_range[0]) & (lbda<lbda_range[1])
+        images = [cube_[flag_slice].sum(axis=0) for cube_ in cubes]
+        return self.show_fields(images, axes=axes, ref_field=ref_field, **kwarg)
+
+    @classmethod
+    def show_fields(cls, images, axes=None, ref_field="narrow", **kwarg): # pragma: no cover
+        """Show one image per field following the Lazuli layout.
+
+        The narrow field is drawn on top of the wide field, separated by the
+        gap between the two fields (``SPECTROGRAPH_FIELD["hspace"]``), with
+        the slice index on the y axis.
+
+        Parameters
+        ----------
+        images : tuple of numpy.ndarray
+            ``(image_narrow, image_wide)``, of shape ``(ny, nx)`` each.
         axes : tuple of matplotlib.axes.Axes, optional
             ``(ax_narrow, ax_wide)``, the axes to draw the narrow and wide
             fields into. If None, a new figure is created with the Lazuli
@@ -743,31 +814,18 @@ class VirtualLazuliTarget:
         The wide field axes is repositioned right below the narrow field
         axes, so its original position is changed even when ``axes`` is
         given.
-
-        Examples
-        --------
-        >>> (cube_n, _), (cube_w, _) = target.get_cube(which="both")  # doctest: +SKIP
-        >>> fig = target.show_cube((cube_n, cube_w), lbda_range=[5000, 6000])  # doctest: +SKIP
         """
-
         import matplotlib.pyplot as plt
         from astropy.visualization import ImageNormalize, AsinhStretch, PercentileInterval
 
         if axes is None:
             fig = plt.figure(figsize=[8, 7])
-            fig, (axn, axw) = self._get_fieldlayout_(fig=fig)
+            fig, (axn, axw) = cls._get_fieldlayout_(fig=fig)
         else:
             axn, axw = axes
             fig = axn.figure
 
-
-        cube_narrow, cube_wide = cubes
-        lbda = self.simulation.spectrograph.lbda
-        flag_slice = (lbda>lbda_range[0]) & (lbda<lbda_range[1])
-
-        slice_narrow = cube_narrow[flag_slice].sum(axis=0)
-        slice_wide = cube_wide[flag_slice].sum(axis=0)
-
+        slice_narrow, slice_wide = images
         norm = ImageNormalize(slice_narrow if ref_field == "narrow" else slice_wide,
                             interval=PercentileInterval(99.8), stretch=AsinhStretch(0.02))
 
@@ -791,16 +849,16 @@ class VirtualLazuliTarget:
 
 
         yticks_n = np.asarray([1] + list(np.arange(0, 59, 10)[1:]))
-        ytick_loc = cube_narrow.shape[1]-yticks_n
+        ytick_loc = slice_narrow.shape[0]-yticks_n
         axn.set_yticks(ytick_loc, labels=yticks_n)
 
-        yticks_n = np.asarray([cube_narrow.shape[1]+1] + list(np.arange(70, 59+cube_narrow.shape[1], 10)))
+        yticks_n = np.asarray([slice_narrow.shape[0]+1] + list(np.arange(70, 59+slice_narrow.shape[0], 10)))
         axw.set_yticks(ytick_loc, labels=yticks_n)
 
         [ax_.tick_params(labelsize="small",
                         color="0.5",
-                        labelcolor="0.5") for ax_ in fig.axes]
-        [ax_.set_xticks([]) for ax_ in fig.axes]
+                        labelcolor="0.5") for ax_ in (axn, axw)]
+        [ax_.set_xticks([]) for ax_ in (axn, axw)]
         axn.set_ylabel("slice index", color="0.5")
         axn.text(1.05, 0.5, "narrow field", transform=axn.transAxes, rotation=-90,
                 va="center", ha="left")

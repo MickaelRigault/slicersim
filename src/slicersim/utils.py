@@ -309,6 +309,40 @@ def unbin_array(arr, binfactor):
         .reshape([ i * j for i, j in zip(arr.shape, binshape) ]))     # (s1 * b1, s2 * b2, ...)
 
 
+def integ_in_bins(x_edges, x, y):
+    """Integrate a function sampled at ``x`` within bins (trapezoidal rule).
+
+    The cumulative integral of ``y`` is built on ``x`` and interpolated
+    linearly at the bin edges: the integral within each bin is exact for a
+    piecewise linear function whose nodes include the edges.
+
+    Parameters
+    ----------
+    x_edges : array_like
+        Bin edges, of shape ``(nbins+1,)``, increasing, within ``x``.
+    x : array_like
+        Increasing sampling of the function, of shape ``(n,)``.
+    y : array_like
+        Function values at ``x``, of shape ``(..., n)``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Integral within each bin, of shape ``(..., nbins)``.
+
+    Examples
+    --------
+    >>> x = np.linspace(0, 10, 101)
+    >>> np.allclose(integ_in_bins([0, 5, 10], x, x), [12.5, 37.5])
+    True
+    """
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    cumulative = np.zeros(y.shape)
+    cumulative[..., 1:] = np.cumsum((y[..., 1:] + y[..., :-1]) / 2 * np.diff(x), axis=-1)
+    at_edges = np.apply_along_axis(lambda cumul_: np.interp(x_edges, x, cumul_), -1, cumulative)
+    return np.diff(at_edges, axis=-1)
+
+
 def integ_gaussian1D_erf(x_edges, sigma, mu=0, normed=True):
     """Return a 1D Gaussian integrated over pixels (exact).
 

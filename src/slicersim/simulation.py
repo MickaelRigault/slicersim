@@ -983,8 +983,9 @@ class Simulation:
         ----------
         unit : str, optional
             Unit of the output flux: ``"adu"`` (total signal),
-            ``"flambda"`` [erg/s/cm^2/A] or ``"ph"``, ``"photon"``,
-            ``"photons"`` [ph/s]. Default is ``"adu"``.
+            ``"flambda"`` [erg/s/cm^2/A] or ``"photon"`` [ph/s], or any of
+            their aliases (see `~slicersim.units.parse_unit`).
+            Default is ``"adu"``.
         skyarea : float or None, optional
             Sky area [arcsec^2]. If None, the area of one spaxel is used.
             Default is None.
@@ -1005,6 +1006,8 @@ class Simulation:
             If ``unit`` is unknown.
 
         """
+        from .units import parse_unit
+        unit = parse_unit(unit, accepted=["flambda", "photon", "adu"])
         if skyarea is None:
             spx_spatial = np.broadcast_to(self.spectrograph.spx_spatial_scale, (2,))
             skyarea = np.prod(spx_spatial)
@@ -1012,14 +1015,12 @@ class Simulation:
         # erg/s/cm²/Å / erg/ph * cm² * Å = ph/s
         background_flux = self.scene.background.get_spectrum(self.spectrograph.lbda)[1]
         flux = background_flux * skyarea
-        if unit in "flambda":
+        if unit == "flambda":
             coef = 1
-        elif unit in ["ph", "photon", "photons"]:
+        elif unit == "photon":
             coef = self.spectrograph.flambda2photon
-        elif unit in ["adu"]:
+        else: # adu
             coef = self.spectrograph.flambda2photon * self.detector.photonflux_to_adu(self.spectrograph.lbda)
-        else:
-            raise ValueError(f"unknown {unit=}")
 
         if not per_ramp:
             coef *= self.get_parameter("nramps")
@@ -1041,8 +1042,9 @@ class Simulation:
         ----------
         unit : str, optional
             Unit of the output flux: ``"adu"`` (or ``"default"``),
-            ``"flambda"`` [erg/s/cm^2/A] or ``"ph"``, ``"photon"``,
-            ``"photons"`` [ph/s]. Default is ``"adu"``.
+            ``"flambda"`` [erg/s/cm^2/A] or ``"photon"`` [ph/s], or any of
+            their aliases (see `~slicersim.units.parse_unit`).
+            Default is ``"adu"``.
         psf_profile : str, optional
             PSF profile to use. Default is ``"default"``.
         as_oversampled : bool, optional
@@ -1078,7 +1080,8 @@ class Simulation:
 
         """
         # by default spectrograph. give flux in ph/s.
-
+        from .units import parse_unit
+        unit = parse_unit(unit, accepted=["flambda", "photon", "adu"])
         lbda = self.spectrograph.lbda
 
         # pointsource
@@ -1114,15 +1117,12 @@ class Simulation:
                                                             apply_lsf=apply_lsf) # [ph/s]
 
         # changing the unit.
-        if unit.lower() in ["ph", "photons", "photon"]:
+        if unit == "photon":
             coef = 1
-        elif unit.lower() in "flambda":
+        elif unit == "flambda":
             coef = 1/self.spectrograph.flambda2photon[:, np.newaxis, np.newaxis]
-
-        elif unit.lower() in ["adu", "default"]:
+        else: # adu
             coef = self.detector.photonflux_to_adu(self.spectrograph.lbda)[:, np.newaxis, np.newaxis]
-        else:
-            raise ValueError(f"cannot parse requested unit {unit=}, flambda, photons, adu available.")
 
         if not per_ramp:
             coef *= self.get_parameter("nramps")
@@ -1139,6 +1139,194 @@ class Simulation:
                     "thermal_cube": thermal_cube}
 
         return np.stack([pointsource_cube, background_cube, host_cube, thermal_cube])
+
+    def get_slicer_signal(self, x_edges, y_edges, lbda_edges, unit="electron", throughput=None, switch_off=[],
+                          psf_profile="airy", lbda_step=1, cached=False):
+        """Get the signal entering the slicer within cells of the field and of wavelength.
+
+        This is the light at the slicer entrance (plane A of the pixel-level
+        simulation chain), summed over the scene elements: point source, host,
+        background and thermal emission (the latter two are uniform). It
+        includes the telescope collecting surface, the telescope PSF and the
+        guiding jitter, the throughput and, for ``unit="electron"``, the
+        quantum efficiency. It does **not** include what happens after the
+        slicer: line spread function, instrumental PSF, wavelength binning,
+        detector effects.
+
+        Each value is the signal within one cell ``[x0, x1] x [y0, y1] x
+        [lbda0, lbda1]``, integrated exactly whatever the cell size:
+
+        - in wavelength, each spectrum (times throughput and quantum
+          efficiency) is integrated within the cell on a grid of step
+          ``lbda_step`` that includes the cell edges;
+        - in space, the point source takes the fraction of its PSF within
+          the cell (see `~slicersim.spectrograph.Spectrograph.get_spatial_psf`,
+          the same as the spaxel cubes), at the central wavelength of the
+          cell (interpolated between the spectrograph wavelengths when the
+          cells are finer: ~1e-5 of the peak); uniform elements take the cell area; the host takes its
+          PSF-convolved image on the spaxels, interpolated at the cell centre,
+          times the cell area.
+
+        Cells beyond the field are cut at its edges (nothing enters the
+        slicer outside of the field).
+
+        Parameters
+        ----------
+        x_edges : array_like
+            Cell edges along the slices, in spaxels from the field centre, of
+            shape ``(nx+1,)``.
+        y_edges : array_like
+            Cell edges across the slices, in spaxels from the field centre,
+            of shape ``(ny+1,)``. Spaxel row ``r`` spans
+            ``[r - ny_field/2, r + 1 - ny_field/2]``.
+        lbda_edges : array_like
+            Wavelength cell edges in Angstrom, of shape ``(nlbda+1,)``.
+        unit : str, optional
+            ``"electron"`` (quantum efficiency applied) or ``"photon"``, or
+            any of their aliases (see `~slicersim.units.parse_unit`).
+            Default is ``"electron"``.
+        throughput : float, callable or None, optional
+            Throughput to use instead of that of the spectrograph (e.g. that
+            of the internal calibration unit), as a constant or a function of
+            wavelength [Å]. It is not applied to the thermal emission.
+            Default is None (spectrograph throughput).
+        switch_off : list of str, optional
+            Elements to discard: any of ``"pointsource"``, ``"host"``,
+            ``"background"`` and ``"thermal"``. Default is ``[]``.
+        psf_profile : str, optional
+            Telescope PSF profile, convolved by the guiding jitter:
+            ``"airy"`` (Airy disk, accurate) or ``"gaussian"`` (faster, for
+            tests). See `~slicersim.spectrograph.Spectrograph.get_spatial_psf`.
+            Default is ``"airy"``.
+        lbda_step : float, optional
+            Step in Angstrom of the grid on which spectra are integrated
+            within the wavelength cells. Default is 1.
+        cached : bool, optional
+            If True, reuse the host image computed by a previous call made
+            with ``cached=True``. Only use it while the simulation is
+            unchanged (see `reset_cache`). Default is False.
+
+        Returns
+        -------
+        numpy.ndarray
+            Signal in e-/s (or ph/s) within each cell, of shape
+            ``(nlbda, ny, nx)``.
+
+        See Also
+        --------
+        to_illumination : The same light, as a `~slicersim.illumination.SlicerIllumination`.
+        get_scene_cubes : The same light on the spaxels and wavelength bins.
+        """
+        from scipy.interpolate import make_interp_spline
+        from .units import flambda_to_signal, parse_unit
+        from .utils import integ_in_bins
+        unit = parse_unit(unit, accepted=["photon", "electron"])
+        spectrograph = self.spectrograph
+        ny_field, nx_field = spectrograph.spx_shape
+        # nothing enters the slicer outside of the field: cells are cut at its edges
+        x_edges = np.clip(np.asarray(x_edges, dtype=float), -nx_field / 2, nx_field / 2)
+        y_edges = np.clip(np.asarray(y_edges, dtype=float), -ny_field / 2, ny_field / 2)
+        lbda_edges = np.asarray(lbda_edges, dtype=float)
+        lbda = (lbda_edges[1:] + lbda_edges[:-1]) / 2  # cell centres [Å]
+        area = np.diff(y_edges)[:, None] * np.diff(x_edges)[None, :]  # (ny, nx) [spaxel²]
+
+        # spectra are integrated within the wavelength cells on a fine grid including the edges
+        lbda_fine = np.union1d(np.arange(lbda_edges[0], lbda_edges[-1], lbda_step), lbda_edges)
+        if throughput is None:
+            throughput_ = spectrograph.get_throughput(lbda_fine)
+        elif callable(throughput):
+            throughput_ = throughput(lbda_fine)
+        else:
+            throughput_ = throughput
+
+        qe = self.detector.get_qe(lbda_fine) if unit == "electron" else 1
+        signal_prop = dict(surface=spectrograph.telescope.surface, throughput=throughput_, qe=qe)
+
+        def integrate(flux):  # flux [erg/s/cm²/Å] on lbda_fine -> signal [e-/s] per cell, (nlbda, 1, 1)
+            return integ_in_bins(lbda_edges, lbda_fine, flambda_to_signal(lbda_fine, flux, **signal_prop))[:, None, None]
+
+        signal = np.zeros((len(lbda), *area.shape))
+        # background: uniform, per spaxel
+        if "background" not in switch_off and self.scene.has_element("background"):
+            signal += integrate(self.scene.background.get_spectrum(lbda_fine)[1] * spectrograph.spx_area) * area
+
+        # thermal emission going through the disperser: uniform, per spaxel
+        if "thermal" not in switch_off:
+            lbda_bin = np.stack([lbda_fine - 0.5, lbda_fine + 0.5], axis=-1)  # 1 Å bins: signal per Å
+            thermal = spectrograph.generate_thermal_signal(lbda_bin=lbda_bin, apply_lsf=False) * qe  # [ph/s/spx/Å]
+            signal += integ_in_bins(lbda_edges, lbda_fine, thermal)[:, None, None] * area
+
+        # point source: spectrum x fraction of the PSF within the cell
+        if "pointsource" not in switch_off and self.scene.has_element("pointsource"):
+            # PSF at the spectrograph wavelengths, interpolated linearly at the cell centres
+            # when cells are finer (it changes by ~1e-5 of its peak within a bin)
+            lbda_psf = np.union1d(lbda[[0, -1]], spectrograph.lbda[(spectrograph.lbda > lbda[0]) &
+                                                                   (spectrograph.lbda < lbda[-1])])
+            lbda_psf = lbda_psf if len(lbda_psf) < len(lbda) else lbda
+            psf = spectrograph.get_spatial_psf(profile=psf_profile, position=self.scene.pointsource_position,
+                                               incl_instrument=False, x_edges=x_edges, y_edges=y_edges, lbda=lbda_psf)
+            if lbda_psf is not lbda:
+                psf = make_interp_spline(lbda_psf, psf, k=1, axis=0)(lbda)
+
+            signal += integrate(self.scene.pointsource.get_spectrum(lbda_fine)[1]) * psf
+
+        # host: spectrum x PSF-convolved fraction per spaxel at the cell centre x cell area
+        if "host" not in switch_off and self.scene.has_element("host"):
+            fraction = self._get_host_fraction_((x_edges[1:] + x_edges[:-1]) / 2, (y_edges[1:] + y_edges[:-1]) / 2,
+                                                lbda, psf_profile=psf_profile, cached=cached)
+            signal += integrate(self.scene.host.get_spectrum(lbda_fine)[1]) * fraction * area
+
+        return signal  # [e-/s] or [ph/s] per cell
+
+    def _get_host_fraction_(self, x, y, lbda, psf_profile="airy", cached=False):
+        """Fraction of the host light per spaxel, interpolated linearly on the (lbda, y, x) grid, (nlbda, ny, nx).
+
+        The host is rendered on the spaxels, convolved by the telescope PSF
+        (see `get_slicer_signal`) and divided by its total flux, on the
+        spectrograph wavelengths. Beyond the outermost spaxel centres or
+        wavelengths, values are those of the edge.
+        """
+        from scipy.interpolate import make_interp_spline
+        spectrograph = self.spectrograph
+        fraction = getattr(self, "_cached_host_fraction", None) or {}
+        if not cached or psf_profile not in fraction:
+            host_cube = spectrograph.generate_structured_background(self._get_host_cube_(spectrograph.lbda),
+                                                                    psf_profile=psf_profile, apply_lsf=False,
+                                                                    incl_instrument=False)  # [ph/s/spx]
+            host_total = self.scene.host.get_spectrum(spectrograph.lbda)[1] * spectrograph.flambda2photon  # [ph/s]
+            fraction[psf_profile] = np.divide(host_cube, host_total[:, None, None], out=np.zeros_like(host_cube),
+                                              where=host_total[:, None, None] > 0)
+            if cached:
+                self._cached_host_fraction = fraction
+
+        # linear interpolation, one axis after the other: rows, columns then wavelengths
+        (x_centers, y_centers), _ = spectrograph.get_spaxel_centroids(squeeze=True)
+        values = fraction[psf_profile]
+        for axis_, grid_, new_ in [(1, y_centers, y), (2, x_centers, x), (0, spectrograph.lbda, lbda)]:
+            values = make_interp_spline(grid_, values, k=1, axis=axis_)(np.clip(new_, grid_[0], grid_[-1]))
+
+        return values
+
+    def to_illumination(self, **kwargs):
+        """Get the light entering the slicer, for the current field.
+
+        Parameters
+        ----------
+        **kwargs
+            Goes to `~slicersim.illumination.SlicerIllumination` (``unit``,
+            ``throughput``, ``switch_off``, ``psf_profile``).
+
+        Returns
+        -------
+        ~slicersim.illumination.SlicerIllumination
+            Illumination holding a frozen copy of this simulation.
+
+        See Also
+        --------
+        ~slicersim.illumination.SlicerIllumination.from_target : Both Lazuli fields.
+        """
+        from .illumination import SlicerIllumination
+        return SlicerIllumination(self, **kwargs)
 
     def get_projected_scene(self, in_photons=True, switch_off=[],
                                 psf_profile="default",
@@ -2186,9 +2374,11 @@ class Simulation:
         integrated on the detector, over all ramps) and one of:
 
         - ``"flambda"`` (or ``"erg/s/a/cm2"``) [erg/s/cm^2/A];
-        - ``"rate"`` (or ``"adu/s"``) [ADU/s];
-        - ``"framerate"`` (or ``"adu/frame"``) [ADU/frame];
-        - ``"fphoton"`` (or ``"ph/s"``) [ph/s].
+        - ``"adu/s"`` (or ``"rate"``) [ADU/s];
+        - ``"adu/frame"`` (or ``"framerate"``) [ADU/frame];
+        - ``"photon"`` (or ``"fphoton"``, ``"ph/s"``) [ph/s].
+
+        Unit names are parsed by `~slicersim.units.parse_unit`.
 
         Parameters
         ----------
@@ -2203,7 +2393,7 @@ class Simulation:
         -------
         float or numpy.ndarray
             Converted flux (wavelength dependent, shape (nlbda,), for the
-            ``"flambda"`` and ``"fphoton"`` conversions).
+            ``"flambda"`` and ``"photon"`` conversions).
 
         Raises
         ------
@@ -2211,14 +2401,8 @@ class Simulation:
             If the requested conversion is not implemented.
 
         """
-        NAME_CONVERTION = {"ph/s": "fphoton",
-                           "erg/s/a/cm2": "flambda",
-                           "adu/frame": "framerate",
-                           "adu/s": "rate"}
-
-        # allowing other names
-        units_in = NAME_CONVERTION.get(units_in, units_in)
-        units_out = NAME_CONVERTION.get(units_out, units_out)
+        from .units import parse_unit
+        units_in, units_out = parse_unit(units_in), parse_unit(units_out)
 
 
         if units_in == units_out:
@@ -2234,22 +2418,22 @@ class Simulation:
             coefs = 1/self.convert_units("adu", "flambda")
 
         # adu <=> rate
-        elif units_in == "adu" and units_out == "rate":
+        elif units_in == "adu" and units_out == "adu/s":
             coefs = 1/self.observing_time
-        elif units_in == "rate" and units_out == "adu":
-            coefs = 1/self.convert_units("adu", "rate")
+        elif units_in == "adu/s" and units_out == "adu":
+            coefs = 1/self.convert_units("adu", "adu/s")
 
         # adu <=> frame-rate
-        elif units_in == "adu" and units_out == "framerate":
+        elif units_in == "adu" and units_out == "adu/frame":
             # adu
             coefs = self.detector.tframe/self.observing_time
-        elif units_in == "framerate" and units_out == "adu":
-            coefs =  1/self.convert_units("adu", "framerate")
+        elif units_in == "adu/frame" and units_out == "adu":
+            coefs =  1/self.convert_units("adu", "adu/frame")
 
         # adu <=> photons
-        elif units_in == "adu" and units_out == "fphoton":
+        elif units_in == "adu" and units_out == "photon":
             coefs = 1/ (self.detector.photonflux_to_adu(self.spectrograph.lbda) * self.get_parameter("nramps"))
-        elif units_in == "fphoton" and units_out == "adu":
+        elif units_in == "photon" and units_out == "adu":
             coefs = (self.detector.photonflux_to_adu(self.spectrograph.lbda) * self.get_parameter("nramps"))
 
         # not implemented
@@ -2481,7 +2665,7 @@ class Simulation:
         return read_config, snr, integration_time
 
     def reset_cache(self, keep_thermal=True):
-        """Discard cached results (projected scene, electron rate, spatial PSF, thermal dark).
+        """Discard cached results (projected scene, electron rate, spatial PSF, host map, thermal dark).
 
         Subclasses keeping their own cached results should extend this method
         (it is also called internally, e.g. at the end of `fetch_snr`).
@@ -2498,6 +2682,7 @@ class Simulation:
         self._cube_cached = None
         self.detector._cached_flux_e = None
         self.spectrograph._cached_psf = None
+        self._cached_host_fraction = None
         if not keep_thermal:
             self.detector._cached_thermal = None
 

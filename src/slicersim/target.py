@@ -386,9 +386,11 @@ class VirtualTarget:
 
             - ``"adu"``: total ADU integrated over all ramps.
             - ``"flambda"``: erg/s/cm^2/A.
-            - ``"fphoton"``: photon/s.
-            - ``"rate"``: ADU/s.
-            - ``"framerate"``: ADU/frame.
+            - ``"photon"`` (or ``"fphoton"``): photon/s.
+            - ``"adu/s"`` (or ``"rate"``): ADU/s.
+            - ``"adu/frame"`` (or ``"framerate"``): ADU/frame.
+
+            Any alias of `~slicersim.units.parse_unit` is accepted.
 
             Default is ``"adu"``.
         incl_error : bool, optional
@@ -468,6 +470,37 @@ class VirtualTarget:
         ~slicersim.simulation.Simulation.get_cube : The underlying method.
         """
         return self.simulation.get_cube()
+
+    def to_illumination(self, **kwargs):
+        """Get the light entering the slicer, the input of the pixel-level simulation.
+
+        Parameters
+        ----------
+        **kwargs
+            Goes to `~slicersim.illumination.SlicerIllumination` (``unit``,
+            ``throughput``, ``switch_off``, ``psf_profile``).
+
+        Returns
+        -------
+        ~slicersim.illumination.SlicerIllumination
+            Illumination holding a frozen copy of the simulation, per field.
+
+        See Also
+        --------
+        ~slicersim.illumination.SlicerIllumination.from_target : The same.
+        """
+        from .illumination import SlicerIllumination
+        return SlicerIllumination.from_target(self, **kwargs)
+
+    def _get_field_simulations_(self):
+        """Copies of the simulation set up for each field, as ``{field: simulation}``.
+
+        Hook used by `~slicersim.illumination.SlicerIllumination.from_target`:
+        here, the current setup only. Instrument targets with several fields
+        override it (see `~slicersim.lazuli.VirtualLazuliTarget`).
+        """
+        from copy import deepcopy
+        return {self.simulation.spectrograph.get_fieldname(): deepcopy(self.simulation)}
 
 
     def get_detector_image(self, mapper, cubes=None, **kwargs):
