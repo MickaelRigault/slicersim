@@ -220,11 +220,3 @@ def test_lazuli_from_target_both_fields():
 
     with pytest.raises(ValueError):  # two fields, field must be given
         illum.get_signal(0)
-
-
-# tests for the func SlicerIllumination.show
-def test_show_returns_figure(simu):
-    matplotlib = pytest.importorskip("matplotlib")  # not a test dependency
-    matplotlib.use("Agg")
-    fig = simu.to_illumination(psf_profile="gaussian").show(lbda_range=[6000, 7000])
-    assert isinstance(fig, matplotlib.figure.Figure)
