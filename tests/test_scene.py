@@ -47,3 +47,14 @@ def test_background_func_setup():
     _, spec_func = simu_func.scene.background.get_spectrum(lbda)
     
     assert np.isclose(spec_func/spec, test_transmission).all()
+
+
+def test_salt_flux_at_integer_wavelengths():
+    from slicersim.scene.sources.supernovae import get_saltmodel
+
+    model = get_saltmodel(redshift=1.)
+    wave = np.array([100, 6000, 9000, 15000, 100000])
+    flux = model.get_flux(wave, 0)
+
+    np.testing.assert_allclose(flux[1:-1], model.flux(0, wave[1:-1]), atol=0)
+    np.testing.assert_array_equal(flux[[0, -1]], 0.)

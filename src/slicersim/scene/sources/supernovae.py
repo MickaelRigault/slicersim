@@ -159,7 +159,7 @@ def get_saltmodel(redshift=0.1,
         wmin, wmax = model.minwave(), model.maxwave()
         wave = np.atleast_1d(wave)
         sel = (wave > wmin) & (wave < wmax)
-        flux = np.zeros_like(wave)
+        flux = np.zeros_like(wave, dtype=float)
         flux[sel] = model.flux(time, wave[sel])
 
         return flux
