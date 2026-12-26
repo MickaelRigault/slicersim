@@ -61,9 +61,9 @@ Python ≥ 3.10 is required. See the [installation page](https://slicersim.readt
 ```python
 >>> exptime, snia = slicersim.lazuli_sn_etc(snr=20, model="salt", redshift=1.2, x1=1.5, c=0.2, phase=-2.2)
 >>> print(round(exptime, 2))  # [s]
-10142.72
+7335.36
 >>> snia.get_readout_config()
-{'nmd': (64, 8, 0), 'nramps': 7}
+{'nmd': [54, 8, 0], 'nramps': 6}
 
 ```
 

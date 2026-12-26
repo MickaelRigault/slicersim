@@ -49,6 +49,22 @@ def test_supernovae(lazulisnia):
     exptime_distance = lazulisnia.get_exposure_time()
     assert exptime_distance > exptime, "distance exposure time should be longer than nearby"
 
+@pytest.mark.parametrize("z, phase", [(0.5, -10.), (1., 0.), (1., 20.)])
+def test_supernova_rest_phase(z, phase):
+    from slicersim.scene.sources.supernovae import get_saltmodel
+
+    sn = slicersim.LazuliSupernova(redshift=z, phase=phase)
+    point = sn.simulation.scene.pointsource
+    wave = np.linspace(6000., 15000., 101)
+    time = phase * (1 + z)
+    expected = get_saltmodel(redshift=z).flux(time, wave)
+
+    _, actual = point.get_spectrum(wave)
+    np.testing.assert_allclose(actual, expected, atol=0)
+    _, observed = point.get_spectrum(wave, phase=time, restframe=True)
+    np.testing.assert_allclose(observed, expected, atol=0)
+
+
 def test_target_and_lazuli(lazulitarget):
     """ """
     # config

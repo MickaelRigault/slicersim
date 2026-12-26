@@ -180,7 +180,7 @@ def get_saltmodel_flux(lbda, phase,
     lbda : array_like
         Observer-frame wavelength array in Angstrom.
     phase : float
-        Observer-frame time in days relative to B-band maximum.
+        Rest-frame phase in days relative to B-band maximum.
     abmag : float, optional
         Apparent peak magnitude. If given, ``redshift`` is ignored and
         derived from ``abmag`` and ``MBmax`` (distance modulus only, see
@@ -235,7 +235,8 @@ def get_saltmodel_flux(lbda, phase,
                           source=source, cosmo=cosmo,
                           x1=x1, c=c, alpha=alpha, beta=beta)
 
-    return model.get_flux(lbda, phase)
+    # sncosmo expects observer-frame days, with t0 set to zero.
+    return model.get_flux(lbda, phase * (1 + redshift))
 
 
 def get_twins_embedding_flux(lbda, phase, redshift=0.05,
