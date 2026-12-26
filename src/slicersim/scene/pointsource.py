@@ -199,13 +199,14 @@ class PointSource(SceneElement):
             Wavelength array in Angstrom. If None, the default wavelength
             (``lbda`` attribute) is used. Default is None.
         phase : float, optional
-            Phase in days, with respect to the model reference time (maximum
-            light for SNe Ia, merger for kilonovae). If None, `phase` (the
-            property) is used. Default is None.
+            Phase in days in the model's frame (rest-frame days from
+            maximum light for SNe Ia, observer-frame days since merger for
+            kilonovae). If None, the stored phase is used.
         restframe : bool, optional
-            If True, the given ``phase`` is divided by ``1 + redshift``
-            before being passed to the model. Ignored if ``phase`` is None.
-            Default is False.
+            If True, convert an explicit observer-frame ``phase`` to the
+            rest frame by dividing by ``1 + redshift`` before calling the
+            model. Use this for an SN Ia observed a known number of days
+            after maximum. Ignored if ``phase`` is None. Default is False.
 
         Returns
         -------
