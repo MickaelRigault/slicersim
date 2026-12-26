@@ -309,6 +309,38 @@ def unbin_array(arr, binfactor):
         .reshape([ i * j for i, j in zip(arr.shape, binshape) ]))     # (s1 * b1, s2 * b2, ...)
 
 
+def bin_averaged_flux(spectrum, lbda_edges, nsub=20):
+    """Return the mean flux density in each wavelength bin.
+
+    Evaluate the spectrum once, at the midpoints of ``nsub`` equal parts of
+    each bin. The spectrograph applies the bin widths when converting to
+    photons. Average only the covered part of a partially defined bin.
+
+    Parameters
+    ----------
+    spectrum : callable
+        Flux density as a function of wavelength in Angstrom.
+    lbda_edges : array_like
+        Wavelength bin edges in Angstrom, shape ``(nlbda + 1,)``.
+    nsub : int, optional
+        Samples per bin. Default is 20.
+
+    Returns
+    -------
+    numpy.ndarray
+        Flux density, shape ``(nlbda,)``. NaN outside the spectrum.
+    """
+    if not isinstance(nsub, (int, np.integer)) or nsub < 1:
+        raise ValueError("nsub must be a positive integer")
+    edges = np.asarray(lbda_edges, dtype=float)
+    fraction = (np.arange(nsub) + 0.5) / nsub
+    lbda = edges[:-1, None] + np.diff(edges)[:, None] * fraction
+    flux = np.asanyarray(spectrum(lbda.ravel()))
+    if flux.ndim == 0:  # constant spectrum
+        return np.full(len(lbda), flux)
+    return np.ma.masked_invalid(flux.reshape(lbda.shape)).mean(axis=1).filled(np.nan)
+
+
 def integ_in_bins(x_edges, x, y):
     """Integrate a function sampled at ``x`` within bins (trapezoidal rule).
 

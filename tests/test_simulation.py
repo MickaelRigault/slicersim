@@ -87,6 +87,56 @@ def test_get_spectrum_method(simu):
     with pytest.raises(ValueError):
         simu.get_spectrum(method="psf")
 
+
+@pytest.mark.parametrize("offset", [0, 0.25, 0.5])
+def test_narrow_line_flux(simu, offset):
+    """A line narrower than one wavelength bin should keep its integrated flux."""
+    from slicersim.scene import PointSource
+
+    sp = simu.spectrograph
+    widths = np.diff(sp.lbda_edges)
+    i = np.argmin(np.abs(sp.lbda - 13_000))
+    center = sp.lbda[i] + offset * widths[i]
+    sigma = 10 / np.sqrt(8 * np.log(2))  # 10 Angstrom FWHM
+    total = 1e-16
+
+    def line(lbda):
+        return total * np.exp(-0.5 * ((lbda - center) / sigma)**2) / (sigma * np.sqrt(2 * np.pi))
+
+    simu.scene.set_pointsource(PointSource(line, position=(0, 0)))
+    off = ["host", "thermal", "background"]
+    cube = simu.get_projected_scene(switch_off=off, apply_lsf=False, psf_profile="gaussian")
+    flux = cube.sum(axis=(1, 2)) / sp.flambda2photon
+    assert np.isclose(np.sum(flux * widths), total, rtol=0.01, atol=0)
+
+    # Optimal extraction computes the signal independently of the cube.
+    _, signal, _ = simu.get_spectrum(switch_off=off, apply_lsf=False, psf_profile="gaussian")
+    extracted = simu.convert_units("adu", "flambda", signal)
+    assert np.isclose(np.sum(extracted * widths), total, rtol=0.01, atol=0)
+
+
+def test_tabulated_line_in_scene_cubes(simu):
+    """The host and sky use the same wavelength bins as the point source."""
+    from slicersim.scene import PointSource
+    from slicersim.scene.background import Background
+    from slicersim.scene.host import Host
+
+    sp = simu.spectrograph
+    center = sp.lbda_edges[np.argmin(np.abs(sp.lbda_edges - 13_000))]
+    wave = np.linspace(center - 50, center + 50, 1001)
+    flux = np.exp(-0.5 * ((wave - center) / 4)**2) * 1e-17
+    wave, flux = np.r_[2000, wave, 20000], np.r_[0, flux, 0]
+    simu.scene.set_pointsource(PointSource.from_spectrum(wave, flux, mag=None, meta={}))
+    simu.scene.set_background(Background.from_spectrum(wave, flux, mag=None, meta={}))
+    simu.scene.set_host(Host.from_sersic_and_spectrum(wave, flux, redshift=0, r_eff=0.09))
+    cubes = simu.get_scene_cubes(unit="flambda", apply_lsf=False, psf_profile="gaussian", per_ramp=True)
+    expected = 4 * np.sqrt(2 * np.pi) * 1e-17
+    sky = cubes["background"][:, 0, 0] / sp.spx_area
+    host = cubes["host_cube"].sum(axis=(1, 2))
+    for spectrum in (sky, host, cubes["pointsource"].sum(axis=(1, 2))):
+        assert np.isclose(spectrum @ np.diff(sp.lbda_edges), expected, rtol=0.01, atol=0)
+
+
 def test_variance_sources(simu):
     """ """
     # default variance
