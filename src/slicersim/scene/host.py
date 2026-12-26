@@ -29,7 +29,7 @@ import numpy as np
 from .base import SceneElement
 from .sources import galaxy
 from .sources.galaxy import get_sersic_profile
-from ..utils import inspect_func
+from ..utils import bin_averaged_flux, inspect_func
 
 
 def _is_ngc(name):
@@ -459,13 +459,15 @@ class Host(SceneElement):
 
         return updated_parameters
 
-    def _model_func(self, lbda, **kwargs):
+    def _model_func(self, lbda, lbda_edges=None, **kwargs):
         """Host datacube: spectrum times image.
 
         Parameters
         ----------
         lbda : array_like
             Wavelength array in Angstrom.
+        lbda_edges : array_like, optional
+            Average the spectrum over these bins before applying the image.
         **kwargs
             Parameters overwriting the meta for this call only. If any
             spatial parameter is given, the image is recomputed for this call
@@ -481,7 +483,12 @@ class Host(SceneElement):
         if unknown := set(kwargs) - set(spatial_kwargs) - set(spectral_kwargs):
             raise ValueError(f"unknown host parameters: {sorted(unknown)}")
 
-        flux = self._model_func_spectral(lbda, **(self._meta_spectral | spectral_kwargs) )
+        params = self._meta_spectral | spectral_kwargs
+        if lbda_edges is None:
+            flux = self._model_func_spectral(lbda, **params)
+        else:
+            flux = bin_averaged_flux(lambda wave: self._model_func_spectral(wave, **params), lbda_edges)
+
         if spatial_kwargs:
             spatial = self._model_func_spatial(**(self._meta_spatial | spatial_kwargs))
         else:
@@ -498,7 +505,7 @@ class Host(SceneElement):
     # ========== #
     #  Getter    #
     # ========== #
-    def get_cube(self, lbda=None, **kwargs):
+    def get_cube(self, lbda=None, lbda_edges=None, **kwargs):
         """Get the host datacube.
 
         Parameters
@@ -506,6 +513,9 @@ class Host(SceneElement):
         lbda : array_like, optional
             Wavelength array in Angstrom. If None, the default wavelength
             (``lbda`` attribute) is used. Default is None.
+        lbda_edges : array_like, optional
+            If given, average the spectrum within each bin before rendering
+            the image. By default, sample at ``lbda``.
         **kwargs
             Overwrite the current model parameters for this call only,
             typically the grid the host is rendered on (``shape`` and
@@ -537,7 +547,9 @@ class Host(SceneElement):
             if lbda is None:
                 raise ValueError("no lbda given and None loading as self.lbda")
 
-        return lbda, self.model_func(lbda, **kwargs)
+        if lbda_edges is not None and len(lbda_edges) != len(lbda) + 1:
+            raise ValueError("lbda_edges must have one more entry than lbda")
+        return lbda, self.model_func(lbda, lbda_edges=lbda_edges, **kwargs)
 
 
     def get_spectrum(self, lbda=None, from_cube=False):

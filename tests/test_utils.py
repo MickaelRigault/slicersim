@@ -58,3 +58,15 @@ def test_complete_dims():
     """ """
     assert utils.complete_dims(1, 2, False).shape == (1, 1)
     assert utils.complete_dims([[0, 1, 2]], -4, False).shape == (1, 3, 1, 1)
+
+
+def test_bin_averaged_flux():
+    """Each uneven bin averages only its own samples, including at the edges."""
+    edges = [0, 2, 3, 5, 9]
+    np.testing.assert_allclose(utils.bin_averaged_flux(lambda w: 2 * w, edges), [2, 5, 8, 14])
+    np.testing.assert_allclose(utils.bin_averaged_flux(lambda w: 3., edges), 3.)
+
+    def partial(w):
+        return np.where(w >= 2.5, w, np.nan)
+
+    np.testing.assert_allclose(utils.bin_averaged_flux(partial, edges), [np.nan, 2.75, 4, 7])

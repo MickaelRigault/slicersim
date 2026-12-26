@@ -976,6 +976,12 @@ class Simulation:
 
         return {which: default} if as_dict else default
 
+    def _get_binned_spectrum_(self, which):
+        """Average a scene element over the current spectrograph bins."""
+        from .utils import bin_averaged_flux
+        return bin_averaged_flux(lambda lbda: self.scene.get_element_spectrum(which, lbda=lbda)[1],
+                                 self.spectrograph.lbda_edges)
+
     def get_background_spectrum(self, unit="adu", skyarea=None, per_ramp=False, apply_lsf=True):
         """Get the (flat) background flux within a given sky area.
 
@@ -1013,7 +1019,7 @@ class Simulation:
             skyarea = np.prod(spx_spatial)
 
         # erg/s/cm²/Å / erg/ph * cm² * Å = ph/s
-        background_flux = self.scene.background.get_spectrum(self.spectrograph.lbda)[1]
+        background_flux = self._get_binned_spectrum_("background")
         flux = background_flux * skyarea
         if unit == "flambda":
             coef = 1
@@ -1085,7 +1091,7 @@ class Simulation:
         lbda = self.spectrograph.lbda
 
         # pointsource
-        pointsource_spec = self.scene.pointsource.get_spectrum(lbda)[1]
+        pointsource_spec = self._get_binned_spectrum_("pointsource")
         pointsource_cube = self.spectrograph.generate_pointsource(pointsource_spec,
                                                             position=self.scene.pointsource_position,
                                                             psf_profile=psf_profile,
@@ -1094,7 +1100,7 @@ class Simulation:
                                                             apply_lsf=apply_lsf,
                                                             **kwargs)
         # background
-        background_spec = self.scene.background.get_spectrum(lbda)[1]
+        background_spec = self._get_binned_spectrum_("background")
         background_cube = self.spectrograph.generate_background(background_spec,
                                                             oversampling=oversampling,
                                                             apply_lsf=apply_lsf)
@@ -1103,7 +1109,8 @@ class Simulation:
         if self.scene.has_element("host"):
             if as_oversampled:
                 raise NotImplementedError("host not available for oversampled cubes.")
-            host_cube = self.spectrograph.generate_structured_background(self._get_host_cube_(lbda),
+            host_flux = self._get_host_cube_(lbda, self.spectrograph.lbda_edges)
+            host_cube = self.spectrograph.generate_structured_background(host_flux,
                                                             psf_profile=psf_profile,
                                                             oversampling=oversampling,
                                                             apply_lsf=apply_lsf,
@@ -1395,7 +1402,7 @@ class Simulation:
 
         # Fill the cube with scene elements in photons/s/spx
         if "pointsource" not in switch_off and self.scene.has_element("pointsource"):
-            pointsource_spec = self.scene.pointsource.get_spectrum(lbda)[1]
+            pointsource_spec = self._get_binned_spectrum_("pointsource")
             cube += self.spectrograph.generate_pointsource(pointsource_spec,
                                                             position=self.scene.pointsource_position,
                                                             psf_profile=psf_profile,
@@ -1407,14 +1414,15 @@ class Simulation:
         if "host" not in switch_off and self.scene.has_element("host"):
             if as_oversampled:
                 raise NotImplementedError("host not available for oversampled cubes.")
-            cube += self.spectrograph.generate_structured_background(self._get_host_cube_(lbda),
+            host_flux = self._get_host_cube_(lbda, self.spectrograph.lbda_edges)
+            cube += self.spectrograph.generate_structured_background(host_flux,
                                                             psf_profile=psf_profile,
                                                             oversampling=oversampling,
                                                             apply_lsf=False, # applied once, at the end
                                                             **kwargs)
 
         if "background" not in switch_off and self.scene.has_element("background"):
-            background_spec = self.scene.background.get_spectrum(lbda)[1]
+            background_spec = self._get_binned_spectrum_("background")
             cube += self.spectrograph.generate_background(background_spec,
                                                           oversampling=None if not as_oversampled else oversampling,
                                                           apply_lsf=False)
@@ -1436,13 +1444,15 @@ class Simulation:
 
         return cube  # (nlbda, ny, nx) | [ph/s] or [erg/cm²/Å/s]
 
-    def _get_host_cube_(self, lbda):
+    def _get_host_cube_(self, lbda, lbda_edges=None):
         """Render the host on the spaxel grid, before the PSF.
 
         Parameters
         ----------
         lbda : array_like
             Wavelength array in Angstrom.
+        lbda_edges : array_like, optional
+            Bin edges for averaging the host spectrum. By default, sample at ``lbda``.
 
         Returns
         -------
@@ -1455,7 +1465,7 @@ class Simulation:
             raise NotImplementedError("host requires a scalar spatial_scale.")
 
         ny, nx = self.spectrograph.spx_shape
-        return self.scene.host.get_cube(lbda, shape=(nx, ny), # host shape is (nx, ny)
+        return self.scene.host.get_cube(lbda, lbda_edges=lbda_edges, shape=(nx, ny), # host shape is (nx, ny)
                                         pixel_scale=self.spectrograph.spx_spatial_scale)[1]
 
     def get_cube(self, switch_off=[], psf_profile="default",
@@ -1946,7 +1956,7 @@ class Simulation:
             if "pointsource" not in switch_off:
                 # the input spectrum *is not* derived from the cube.
                 lbda = self.spectrograph.lbda
-                _, pointsource_flambda = self.scene.get_element_spectrum('pointsource', lbda=lbda)
+                pointsource_flambda = self._get_binned_spectrum_("pointsource")
                 if apply_lsf:
                     # apply LSF on *true* spectrum.
                     pointsource_flambda = self.spectrograph.apply_line_spread_function(pointsource_flambda)
